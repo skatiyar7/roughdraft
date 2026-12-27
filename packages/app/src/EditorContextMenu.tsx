@@ -78,6 +78,10 @@ function isLinkTarget(value: string) {
   return isResolvedLinkTarget(value) || value.startsWith("#");
 }
 
+const IS_APPLE_PLATFORM =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+
 function resolveEditableLinkTarget(
   value: string,
   backend: StorageBackend,
@@ -657,6 +661,27 @@ export function EditorContextMenu({
         }
 
         event.preventDefault();
+
+        // Cmd-click (Ctrl-click off macOS) follows the link straight away,
+        // in a new tab, instead of opening the link popover.
+        const followLink = IS_APPLE_PLATFORM ? event.metaKey : event.ctrlKey;
+        if (followLink && event.button === 0) {
+          const rawHref =
+            anchor.getAttribute("data-markdown-src") ||
+            anchor.getAttribute("href") ||
+            "";
+          const target = resolveEditableLinkTarget(
+            rawHref,
+            backend,
+            resolveLinkUrl,
+            anchor.href,
+          );
+          if (target) {
+            window.open(target, "_blank", "noopener,noreferrer");
+            return;
+          }
+        }
+
         openExistingLinkPopover(anchor);
       }}
       onContextMenu={(event) => {

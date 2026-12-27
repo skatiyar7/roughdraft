@@ -9,6 +9,7 @@ import {
   type StorageBackend,
   type StoredAsset,
 } from "./storage";
+import { currentUserAuthorId } from "./author";
 
 export class ApiBackend implements StorageBackend {
   info: BackendInfo;
@@ -124,7 +125,9 @@ export class ApiBackend implements StorageBackend {
         body: JSON.stringify({
           projectPath: this.info.projectPath,
           path: relativePath,
-          ...(overallComment ? { overallComment } : {}),
+          ...(overallComment
+            ? { overallComment, author: currentUserAuthorId() }
+            : {}),
         }),
       },
     );

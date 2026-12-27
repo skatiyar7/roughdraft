@@ -119,6 +119,8 @@ final class ViewOptions {
     /// 0 means the web app's own size.
     var fontSize: Int { get { defaults.integer(forKey: "viewFontSize") } set { defaults.set(newValue, forKey: "viewFontSize") } }
     var focus: Bool { get { defaults.bool(forKey: "viewFocus") } set { defaults.set(newValue, forKey: "viewFocus") } }
+    /// Label written as `by` on the user's comments and suggestions. Empty means "user".
+    var author: String { get { string("authorName", "") } set { defaults.set(newValue, forKey: "authorName") } }
 
     /// Day, Paper and Sepia force a light page; Night and Dusk a dark one.
     var appearance: NSAppearance? {
@@ -136,7 +138,11 @@ final class ViewOptions {
         ]
         let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
         let json = String(data: data, encoding: .utf8) ?? "{}"
-        return "window.__roughdraftApplyViewOptions && window.__roughdraftApplyViewOptions(\(json));"
+        // JSON-encode the author inside an array so any character is safely quoted.
+        let authorData = (try? JSONSerialization.data(withJSONObject: [author])) ?? Data("[\"\"]".utf8)
+        let authorJSON = String(data: authorData, encoding: .utf8) ?? "[\"\"]"
+        return "window.__roughdraftAuthor = \(authorJSON)[0];"
+            + "window.__roughdraftApplyViewOptions && window.__roughdraftApplyViewOptions(\(json));"
     }
 
     static let pageScript: String = {
@@ -149,14 +155,20 @@ final class ViewOptions {
 // MARK: - Document window
 
 final class DocumentWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
-    let key: String
     let window: NSWindow
     let webView: WKWebView
-    var onClose: ((String) -> Void)?
+    /// The tab whose link opened this one; "Go to Source Document" and closing
+    /// the tab both lead back to it.
+    weak var opener: DocumentWindowController?
+    var onClose: ((DocumentWindowController, Bool) -> Void)?
+    /// (target path, fragment, open in background, source tab)
+    var onOpenLink: ((String, String?, Bool, DocumentWindowController) -> Void)?
+    private let initialPath: String?
+    var isHome: Bool { initialPath == nil }
     private var titleObservation: NSKeyValueObservation?
 
-    init(key: String, url: URL, fallbackTitle: String) {
-        self.key = key
+    init(path: String?, url: URL, fallbackTitle: String) {
+        initialPath = path
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
@@ -166,7 +178,7 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, WKNavigationDe
             forMainFrameOnly: true
         ))
         webView = WKWebView(frame: .zero, configuration: config)
-        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsBackForwardNavigationGestures = true
 
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 820),
@@ -191,17 +203,63 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, WKNavigationDe
         titleObservation = webView.observe(\.title, options: [.new]) { [weak self] view, _ in
             guard let self, let title = view.title, !title.isEmpty else { return }
             self.window.title = (title as NSString).lastPathComponent
+            self.updateProxy()
         }
+        updateProxy()
         webView.load(URLRequest(url: url))
     }
 
-    func show() {
-        if NSApp.windows.filter({ $0.isVisible }).isEmpty == false, let front = NSApp.keyWindow, front !== window {
-            front.addTabbedWindow(window, ordered: .above)
-        } else if !window.setFrameUsingName("RoughdraftDocumentWindow") {
-            window.center()
+    /// Places the window: as a tab right after `host`, or as its own window.
+    /// A background tab is added without being selected.
+    func attach(to host: NSWindow?, select: Bool) {
+        if let host, host !== window {
+            host.addTabbedWindow(window, ordered: .above)
+            if select { focus() }
+        } else {
+            if !window.setFrameUsingName("RoughdraftDocumentWindow") { window.center() }
+            focus()
         }
+    }
+
+    func focus() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The Markdown file this tab shows now. Read from the live page URL, so it
+    /// stays right when the page itself moves to another document.
+    var filePath: String? {
+        if let url = webView.url, DocumentWindowController.isLocal(url) {
+            return DocumentWindowController.documentPath(in: url)
+        }
+        return initialPath
+    }
+
+    static func isLocal(_ url: URL) -> Bool {
+        let host = url.host ?? ""
+        return host == "localhost" || host == "127.0.0.1" || host == "::1"
+    }
+
+    /// The absolute Markdown path a local Roughdraft URL points at, if any.
+    /// Handles both `/?path=/abs/file.md` and `/abs/file.md`.
+    static func documentPath(in url: URL) -> String? {
+        guard isLocal(url) else { return nil }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQueryItems
+        // The web app writes the query with URLSearchParams, which encodes a space as "+".
+        var raw = items?.first { $0.name == "path" }?.value?
+            .replacingOccurrences(of: "+", with: "%20").removingPercentEncoding
+        if raw == nil, url.path.count > 1, !url.path.hasPrefix("/api") { raw = url.path }
+        guard let path = raw, path.hasPrefix("/") else { return nil }
+        let ext = (path as NSString).pathExtension.lowercased()
+        guard ["md", "markdown", "mdown", "mkd"].contains(ext) else { return nil }
+        return (path as NSString).standardizingPath
+    }
+
+    /// Title-bar file icon (Cmd-click it for the folder path) and tab tooltip.
+    private func updateProxy() {
+        let path = filePath
+        window.representedURL = path.map { URL(fileURLWithPath: $0) }
+        window.tab.toolTip = path
     }
 
     /// Pushes the current view options into the page and the window chrome.
@@ -212,9 +270,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, WKNavigationDe
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         applyViewOptions()
+        updateProxy()
     }
-
-    var filePath: String? { key == "home" ? nil : key }
 
     func find(_ query: String, backwards: Bool) {
         let config = WKFindConfiguration()
@@ -233,18 +290,25 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, WKNavigationDe
     }
 
     func windowWillClose(_ notification: Notification) {
-        onClose?(key)
+        onClose?(self, window.isKeyWindow)
     }
 
-    // External links leave the app; localhost stays inside.
+    // A clicked link to another Markdown document opens in a new tab, so the
+    // source document stays where it is. External links leave the app; any
+    // other localhost navigation stays in this tab.
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
-        let host = url.host ?? ""
-        let isLocal = host == "localhost" || host == "127.0.0.1" || host == "::1" || url.scheme == "about"
+        let clicked = navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil
+        if clicked, let target = DocumentWindowController.documentPath(in: url), target != filePath {
+            let background = navigationAction.modifierFlags.contains(.shift)
+            onOpenLink?(target, url.fragment, background, self)
+            return decisionHandler(.cancel)
+        }
+        let isLocal = DocumentWindowController.isLocal(url) || url.scheme == "about"
         if isLocal || url.scheme == "blob" || url.scheme == "data" {
             return decisionHandler(.allow)
         }
@@ -262,8 +326,9 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, WKNavigationDe
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         if let url = navigationAction.request.url {
-            let host = url.host ?? ""
-            if host == "localhost" || host == "127.0.0.1" {
+            if let target = DocumentWindowController.documentPath(in: url), target != filePath {
+                onOpenLink?(target, url.fragment, navigationAction.modifierFlags.contains(.shift), self)
+            } else if DocumentWindowController.isLocal(url) {
                 webView.load(navigationAction.request)
             } else {
                 NSWorkspace.shared.open(url)
@@ -352,7 +417,9 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, WKNavigationDe
 // MARK: - App delegate
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
-    private var controllers: [String: DocumentWindowController] = [:]
+    private var controllers: [DocumentWindowController] = []
+    /// Paths of closed tabs, newest last, for Reopen Closed Tab.
+    private var closedPaths: [String] = []
     private let worker = DispatchQueue(label: "roughdraft.cli")
     private var receivedFiles = false
     private var lastFindQuery = ""
@@ -382,41 +449,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: Opening
 
+    private func controller(forPath path: String) -> DocumentWindowController? {
+        controllers.first { $0.filePath == path }
+    }
+
     func openHome() {
-        if let existing = controllers["home"] { existing.show(); return }
+        if let existing = controllers.first(where: { $0.isHome && $0.filePath == nil }) { existing.focus(); return }
         worker.async {
             let result = CLI.homeURL()
             DispatchQueue.main.async {
                 switch result {
-                case .success(let url): self.present(key: "home", url: url, title: "Roughdraft")
+                case .success(let url): self.present(path: nil, url: url, title: "Roughdraft", opener: nil, background: false)
                 case .failure(let error): self.fail(error)
                 }
             }
         }
     }
 
-    func openDocument(path: String) {
+    /// Opens a document in a tab, or selects its tab when it is already open.
+    /// `opener` is set when a link in another document asked for it.
+    func openDocument(path: String, fragment: String? = nil,
+                      from opener: DocumentWindowController? = nil, background: Bool = false) {
         let standardized = (path as NSString).standardizingPath
-        if let existing = controllers[standardized] { existing.show(); return }
+        if let existing = controller(forPath: standardized) {
+            if !background { existing.focus() }
+            return
+        }
+        if opener != nil, !FileManager.default.fileExists(atPath: standardized) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Linked document not found"
+            alert.informativeText = standardized
+            alert.runModal()
+            return
+        }
         worker.async {
             let result = CLI.documentURL(path: standardized)
             DispatchQueue.main.async {
                 switch result {
-                case .success(let url):
-                    self.present(key: standardized, url: url, title: (standardized as NSString).lastPathComponent)
+                case .success(var url):
+                    if let fragment, !fragment.isEmpty,
+                       var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                        parts.fragment = fragment
+                        url = parts.url ?? url
+                    }
+                    self.present(path: standardized, url: url, title: (standardized as NSString).lastPathComponent,
+                                 opener: opener, background: background)
                 case .failure(let error): self.fail(error)
                 }
             }
         }
     }
 
-    private func present(key: String, url: URL, title: String) {
-        if let existing = controllers[key] { existing.show(); return }
-        let controller = DocumentWindowController(key: key, url: url, fallbackTitle: title)
-        controller.onClose = { [weak self] closedKey in self?.controllers.removeValue(forKey: closedKey) }
-        controllers[key] = controller
-        controller.show()
-        NSApp.activate(ignoringOtherApps: true)
+    private func present(path: String?, url: URL, title: String,
+                         opener: DocumentWindowController?, background: Bool) {
+        if let path, let existing = controller(forPath: path) {
+            if !background { existing.focus() }
+            return
+        }
+        let controller = DocumentWindowController(path: path, url: url, fallbackTitle: title)
+        controller.opener = opener
+        controller.onOpenLink = { [weak self] target, fragment, inBackground, source in
+            self?.openDocument(path: target, fragment: fragment, from: source, background: inBackground)
+        }
+        controller.onClose = { [weak self] closed, wasFront in self?.didClose(closed, wasFront: wasFront) }
+        // A linked document goes right after its source tab; anything else joins the front window.
+        let host = opener?.window ?? activeController()?.window ?? controllers.last?.window
+        controllers.append(controller)
+        controller.attach(to: host, select: !background)
+        if !background { NSApp.activate(ignoringOtherApps: true) }
+    }
+
+    private func didClose(_ closed: DocumentWindowController, wasFront: Bool) {
+        controllers.removeAll { $0 === closed }
+        if let path = closed.filePath {
+            closedPaths.removeAll { $0 == path }
+            closedPaths.append(path)
+            if closedPaths.count > 20 { closedPaths.removeFirst() }
+        }
+        // Closing a tab that a link opened returns to the document it came from.
+        if wasFront, let source = closed.opener, controllers.contains(where: { $0 === source }) {
+            DispatchQueue.main.async { source.focus() }
+        }
     }
 
     private func fail(_ error: AppError) {
@@ -444,8 +558,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func activeController() -> DocumentWindowController? {
-        guard let window = NSApp.keyWindow else { return nil }
-        return controllers.values.first { $0.window === window }
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return nil }
+        return controllers.first { $0.window === window }
     }
 
     @objc func reloadPage(_ sender: Any?) { activeController()?.webView.reload() }
@@ -453,10 +567,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func zoomOut(_ sender: Any?) { activeController().map { $0.webView.pageZoom = max(0.4, $0.webView.pageZoom - 0.1) } }
     @objc func zoomReset(_ sender: Any?) { activeController()?.webView.pageZoom = 1.0 }
 
+    // MARK: Navigation
+
+    @objc func goBack(_ sender: Any?) { activeController()?.webView.goBack() }
+    @objc func goForward(_ sender: Any?) { activeController()?.webView.goForward() }
+
+    private func sourceController() -> DocumentWindowController? {
+        guard let source = activeController()?.opener else { return nil }
+        return controllers.contains { $0 === source } ? source : nil
+    }
+
+    @objc func goToSource(_ sender: Any?) { sourceController()?.focus() }
+
+    private func lastClosedPath() -> String? {
+        closedPaths.last { path in
+            controller(forPath: path) == nil && FileManager.default.fileExists(atPath: path)
+        }
+    }
+
+    @objc func reopenClosedTab(_ sender: Any?) {
+        guard let path = lastClosedPath() else { return }
+        closedPaths.removeAll { $0 == path }
+        openDocument(path: path)
+    }
+
     // MARK: View options
 
     private func applyViewOptionsEverywhere() {
-        controllers.values.forEach { $0.applyViewOptions() }
+        controllers.forEach { $0.applyViewOptions() }
     }
 
     @objc func setWidth(_ sender: NSMenuItem) {
@@ -508,7 +646,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let options = ViewOptions.shared
         options.width = "default"; options.theme = "system"; options.font = "sans"
         options.lineSpacing = "normal"; options.fontSize = 0; options.focus = false
-        controllers.values.forEach { $0.webView.pageZoom = 1.0 }
+        controllers.forEach { $0.webView.pageZoom = 1.0 }
+        applyViewOptionsEverywhere()
+    }
+
+    @objc func setAuthorName(_ sender: Any?) {
+        let alert = NSAlert()
+        alert.messageText = "Author name"
+        alert.informativeText = "Written as \"by\" on your comments and suggested changes. Leave empty to use \"user\". Applies to new feedback only."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = ViewOptions.shared.author
+        field.placeholderString = "user"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        ViewOptions.shared.author = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         applyViewOptionsEverywhere()
     }
 
@@ -566,6 +720,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleAlwaysOnTop(_:)):
             menuItem.state = activeController()?.window.level == .floating ? .on : .off
             return activeController() != nil
+        case #selector(goBack(_:)): return activeController()?.webView.canGoBack ?? false
+        case #selector(goForward(_:)): return activeController()?.webView.canGoForward ?? false
+        case #selector(goToSource(_:)): return sourceController() != nil
+        case #selector(reopenClosedTab(_:)): return lastClosedPath() != nil
         case #selector(revealInFinder(_:)), #selector(copyFilePath(_:)):
             return activeController()?.filePath != nil
         case #selector(findInPage(_:)), #selector(findNext(_:)), #selector(findPrevious(_:)),
@@ -594,6 +752,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let app = submenu("Roughdraft")
         app.addItem(withTitle: "About Roughdraft", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
+        app.addItem(withTitle: "Author Name…", action: #selector(setAuthorName(_:)), keyEquivalent: "").target = self
+        app.addItem(.separator())
         app.addItem(withTitle: "Hide Roughdraft", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
@@ -614,7 +774,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         file.addItem(.separator())
         file.addItem(withTitle: "Print…", action: #selector(printDocument(_:)), keyEquivalent: "p").target = self
         file.addItem(.separator())
-        file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        file.addItem(withTitle: "Close Tab", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let reopen = file.addItem(withTitle: "Reopen Closed Tab", action: #selector(reopenClosedTab(_:)), keyEquivalent: "t")
+        reopen.keyEquivalentModifierMask = [.command, .shift]
+        reopen.target = self
 
         let edit = submenu("Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -677,9 +840,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let fullScreen = view.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         fullScreen.keyEquivalentModifierMask = [.command, .control]
 
+        let go = submenu("Go")
+        go.addItem(withTitle: "Back", action: #selector(goBack(_:)), keyEquivalent: "[").target = self
+        go.addItem(withTitle: "Forward", action: #selector(goForward(_:)), keyEquivalent: "]").target = self
+        go.addItem(.separator())
+        let source = go.addItem(withTitle: "Go to Source Document", action: #selector(goToSource(_:)),
+                                keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!))
+        source.keyEquivalentModifierMask = [.command, .option]
+        source.target = self
+        go.addItem(.separator())
+        let previousTab = go.addItem(withTitle: "Show Previous Tab", action: #selector(NSWindow.selectPreviousTab(_:)), keyEquivalent: "{")
+        previousTab.keyEquivalentModifierMask = [.command]
+        let nextTab = go.addItem(withTitle: "Show Next Tab", action: #selector(NSWindow.selectNextTab(_:)), keyEquivalent: "}")
+        nextTab.keyEquivalentModifierMask = [.command]
+        let allTabs = go.addItem(withTitle: "Show All Tabs", action: #selector(NSWindow.toggleTabOverview(_:)), keyEquivalent: "\\")
+        allTabs.keyEquivalentModifierMask = [.command, .shift]
+
         let windowMenu = submenu("Window")
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Move Tab to New Window", action: #selector(NSWindow.moveTabToNewWindow(_:)), keyEquivalent: "")
+        windowMenu.addItem(withTitle: "Merge All Windows", action: #selector(NSWindow.mergeAllWindows(_:)), keyEquivalent: "")
         windowMenu.addItem(.separator())
         windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         NSApp.windowsMenu = windowMenu

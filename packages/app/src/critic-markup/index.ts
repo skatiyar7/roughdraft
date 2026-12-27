@@ -1,4 +1,5 @@
 import { generateHTML, generateJSON, type JSONContent } from "@tiptap/core";
+import { currentUserAuthorId } from "../author";
 import {
   Marked,
   type RendererThis,
@@ -451,7 +452,8 @@ function createCommentWithContext(
     content: partial?.content ?? "",
     createdAt: partial?.createdAt ?? new Date().toISOString(),
     authorType,
-    authorId: partial?.authorId ?? (authorType === "ai" ? null : "user"),
+    authorId:
+      partial?.authorId ?? (authorType === "ai" ? null : currentUserAuthorId()),
     parentCommentId: partial?.parentCommentId ?? null,
     scope: partial?.scope,
   };
@@ -469,7 +471,8 @@ function createChangeWithContext(
     changeId: partial?.changeId ?? createNextChangeId(existingChanges),
     createdAt: partial?.createdAt ?? new Date().toISOString(),
     authorType,
-    authorId: partial?.authorId ?? (authorType === "ai" ? null : "user"),
+    authorId:
+      partial?.authorId ?? (authorType === "ai" ? null : currentUserAuthorId()),
   };
 }
 

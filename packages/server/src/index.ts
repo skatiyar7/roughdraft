@@ -176,6 +176,19 @@ function normalizeOverallComment(input: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/** Mirrors the app's author rules: plain label, "AI" reserved, default "user". */
+function normalizeAuthor(input: unknown): string {
+  if (typeof input !== "string") return "user";
+  const cleaned = input
+    .replace(/[^\p{L}\p{N} ._@-]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40)
+    .trim();
+  if (!cleaned || cleaned.toUpperCase() === "AI") return "user";
+  return cleaned;
+}
+
 function markdownPageFromFile(
   relativePath: string,
   absolutePath: string,
@@ -655,7 +668,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     const persistedMarkdown = overallComment
       ? appendRoughdraftDocumentComment(markdown, {
           message: overallComment,
-          author: "user",
+          author: normalizeAuthor(req.body?.author),
         })
       : markdown;
     if (persistedMarkdown !== markdown) {
