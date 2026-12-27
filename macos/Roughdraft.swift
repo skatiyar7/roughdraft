@@ -1,0 +1,693 @@
+// Native macOS shell for Roughdraft.
+//
+// A thin AppKit app: one window (or tab) per Markdown file, each hosting a
+// WKWebView that points at the local Roughdraft server. File handling goes
+// through macOS (Finder "Open With", default app, `open -a`), and the server is
+// started and reused through the repo's own CLI.
+//
+// Build with macos/install-mac-app.sh. REPO_ROOT and NODE_PATH come from the
+// app's Info.plist (RoughdraftRepoRoot, RoughdraftNodePath).
+
+import Cocoa
+import WebKit
+
+// MARK: - CLI bridge
+
+enum CLI {
+    static var repoRoot: String {
+        Bundle.main.object(forInfoDictionaryKey: "RoughdraftRepoRoot") as? String ?? ""
+    }
+
+    static var nodePath: String {
+        let configured = Bundle.main.object(forInfoDictionaryKey: "RoughdraftNodePath") as? String ?? ""
+        let candidates = [configured, "/opt/homebrew/bin/node", "/usr/local/bin/node"]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? configured
+    }
+
+    /// Runs the repo CLI and returns trimmed stdout+stderr. Output goes to a temp
+    /// file rather than a pipe: `start` leaves a server running that could keep a
+    /// pipe open and block the read forever.
+    static func run(_ args: [String]) -> (status: Int32, output: String) {
+        let script = repoRoot + "/packages/server/bin/roughdraft.mjs"
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("roughdraft-app-\(UUID().uuidString).log")
+        FileManager.default.createFile(atPath: outURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: outURL) }
+
+        guard let handle = try? FileHandle(forWritingTo: outURL) else { return (1, "cannot create log file") }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: nodePath)
+        task.arguments = [script] + args
+        var env = ProcessInfo.processInfo.environment
+        let nodeDir = (nodePath as NSString).deletingLastPathComponent
+        env["PATH"] = nodeDir + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        task.environment = env
+        task.standardOutput = handle
+        task.standardError = handle
+        task.standardInput = FileHandle.nullDevice
+        do { try task.run() } catch { return (1, "failed to launch node: \(error.localizedDescription)") }
+        task.waitUntilExit()
+        try? handle.close()
+        let text = (try? String(contentsOf: outURL, encoding: .utf8)) ?? ""
+        return (task.terminationStatus, text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    static func lastURL(in text: String) -> URL? {
+        for line in text.split(separator: "\n").reversed() {
+            let candidate = line.trimmingCharacters(in: .whitespaces)
+            if let range = candidate.range(of: #"https?://\S+"#, options: .regularExpression),
+               let url = URL(string: String(candidate[range])) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    static func homeURL() -> Result<URL, AppError> {
+        let result = run(["start"])
+        if let url = lastURL(in: result.output), result.status == 0 {
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            parts?.path = "/"
+            return .success(parts?.url ?? url)
+        }
+        return .failure(AppError(message: result.output.isEmpty ? "roughdraft start failed" : result.output))
+    }
+
+    static func documentURL(path: String) -> Result<URL, AppError> {
+        let result = run(["open", path, "--no-open", "--no-watch", "--print-url"])
+        if let url = lastURL(in: result.output), result.status == 0 {
+            return .success(url)
+        }
+        return .failure(AppError(message: result.output.isEmpty ? "roughdraft open failed" : result.output))
+    }
+}
+
+struct AppError: Error {
+    let message: String
+}
+
+// MARK: - View options
+
+/// Reading and editing preferences, shared by every window and saved in
+/// UserDefaults. The page side lives in view-options.js.
+final class ViewOptions {
+    static let shared = ViewOptions()
+    private let defaults = UserDefaults.standard
+
+    static let widths: [(id: String, title: String)] = [
+        ("default", "Default"), ("wide", "Wide"), ("wider", "Wider (80%)"), ("full", "Full Width (95%)"),
+    ]
+    static let themes: [(id: String, title: String)] = [
+        ("system", "Match System"), ("day", "Day"), ("night", "Night"),
+        ("paper", "Paper"), ("sepia", "Sepia"), ("dusk", "Dusk"),
+    ]
+    static let fonts: [(id: String, title: String)] = [
+        ("sans", "Sans Serif"), ("serif", "Serif"), ("mono", "Monospace"),
+    ]
+    static let lineSpacings: [(id: String, title: String)] = [
+        ("compact", "Compact"), ("normal", "Normal"), ("relaxed", "Relaxed"),
+    ]
+    static let defaultFontSize = 16
+    static let fontSizeRange = 11...28
+
+    private func string(_ key: String, _ fallback: String) -> String { defaults.string(forKey: key) ?? fallback }
+
+    var width: String { get { string("viewWidth", "default") } set { defaults.set(newValue, forKey: "viewWidth") } }
+    var theme: String { get { string("viewTheme", "system") } set { defaults.set(newValue, forKey: "viewTheme") } }
+    var font: String { get { string("viewFont", "sans") } set { defaults.set(newValue, forKey: "viewFont") } }
+    var lineSpacing: String { get { string("viewLineSpacing", "normal") } set { defaults.set(newValue, forKey: "viewLineSpacing") } }
+    /// 0 means the web app's own size.
+    var fontSize: Int { get { defaults.integer(forKey: "viewFontSize") } set { defaults.set(newValue, forKey: "viewFontSize") } }
+    var focus: Bool { get { defaults.bool(forKey: "viewFocus") } set { defaults.set(newValue, forKey: "viewFocus") } }
+
+    /// Day, Paper and Sepia force a light page; Night and Dusk a dark one.
+    var appearance: NSAppearance? {
+        switch theme {
+        case "day", "paper", "sepia": return NSAppearance(named: .aqua)
+        case "night", "dusk": return NSAppearance(named: .darkAqua)
+        default: return nil
+        }
+    }
+
+    var applyCall: String {
+        let payload: [String: Any] = [
+            "width": width, "theme": theme, "font": font,
+            "lineSpacing": lineSpacing, "fontSize": fontSize, "focus": focus,
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+        let json = String(data: data, encoding: .utf8) ?? "{}"
+        return "window.__roughdraftApplyViewOptions && window.__roughdraftApplyViewOptions(\(json));"
+    }
+
+    static let pageScript: String = {
+        guard let url = Bundle.main.url(forResource: "view-options", withExtension: "js"),
+              let source = try? String(contentsOf: url, encoding: .utf8) else { return "" }
+        return source
+    }()
+}
+
+// MARK: - Document window
+
+final class DocumentWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+    let key: String
+    let window: NSWindow
+    let webView: WKWebView
+    var onClose: ((String) -> Void)?
+    private var titleObservation: NSKeyValueObservation?
+
+    init(key: String, url: URL, fallbackTitle: String) {
+        self.key = key
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.userContentController.addUserScript(WKUserScript(
+            source: ViewOptions.pageScript + "\n" + ViewOptions.shared.applyCall,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        webView = WKWebView(frame: .zero, configuration: config)
+        webView.allowsBackForwardNavigationGestures = false
+
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 820),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = fallbackTitle
+        window.contentView = webView
+        window.tabbingMode = .preferred
+        window.tabbingIdentifier = "roughdraft"
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 520, height: 400)
+        window.appearance = ViewOptions.shared.appearance
+        window.setFrameAutosaveName("RoughdraftDocumentWindow")
+
+        super.init()
+
+        window.delegate = self
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        titleObservation = webView.observe(\.title, options: [.new]) { [weak self] view, _ in
+            guard let self, let title = view.title, !title.isEmpty else { return }
+            self.window.title = (title as NSString).lastPathComponent
+        }
+        webView.load(URLRequest(url: url))
+    }
+
+    func show() {
+        if NSApp.windows.filter({ $0.isVisible }).isEmpty == false, let front = NSApp.keyWindow, front !== window {
+            front.addTabbedWindow(window, ordered: .above)
+        } else if !window.setFrameUsingName("RoughdraftDocumentWindow") {
+            window.center()
+        }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Pushes the current view options into the page and the window chrome.
+    func applyViewOptions() {
+        window.appearance = ViewOptions.shared.appearance
+        webView.evaluateJavaScript(ViewOptions.shared.applyCall, completionHandler: nil)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        applyViewOptions()
+    }
+
+    var filePath: String? { key == "home" ? nil : key }
+
+    func find(_ query: String, backwards: Bool) {
+        let config = WKFindConfiguration()
+        config.backwards = backwards
+        config.wraps = true
+        config.caseSensitive = false
+        webView.find(query, configuration: config) { result in
+            if !result.matchFound { NSSound.beep() }
+        }
+    }
+
+    func printDocument() {
+        let operation = webView.printOperation(with: NSPrintInfo.shared)
+        operation.view?.frame = webView.bounds
+        operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        onClose?(key)
+    }
+
+    // External links leave the app; localhost stays inside.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
+        let host = url.host ?? ""
+        let isLocal = host == "localhost" || host == "127.0.0.1" || host == "::1" || url.scheme == "about"
+        if isLocal || url.scheme == "blob" || url.scheme == "data" {
+            return decisionHandler(.allow)
+        }
+        if navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil {
+            NSWorkspace.shared.open(url)
+            return decisionHandler(.cancel)
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            let host = url.host ?? ""
+            if host == "localhost" || host == "127.0.0.1" {
+                webView.load(navigationAction.request)
+            } else {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        showLoadError(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showLoadError(error)
+    }
+
+    private func showLoadError(_ error: Error) {
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled { return }
+        let html = """
+        <body style="font: 15px -apple-system; padding: 40px; color: #444">
+        <h2>Roughdraft server unreachable</h2>
+        <p>\(nsError.localizedDescription)</p>
+        <p>Close this window and reopen the file, or run <code>roughdraft start</code>.</p>
+        </body>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    // JS dialogs: WKWebView drops these silently unless the host implements them.
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.beginSheetModal(for: window) { _ in completionHandler() }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn) }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = prompt
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = defaultText ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) {
+            completionHandler($0 == .alertFirstButtonReturn ? field.stringValue : nil)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
+    }
+}
+
+// MARK: - App delegate
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+    private var controllers: [String: DocumentWindowController] = [:]
+    private let worker = DispatchQueue(label: "roughdraft.cli")
+    private var receivedFiles = false
+    private var lastFindQuery = ""
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMenu()
+        NSApp.activate(ignoringOtherApps: true)
+        // If macOS launched us to open files, the open event arrives right after
+        // launch; only show the home page when nothing else showed up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, !self.receivedFiles, self.controllers.isEmpty else { return }
+            self.openHome()
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        receivedFiles = true
+        for url in urls where url.isFileURL { openDocument(path: url.path) }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { openHome() }
+        return true
+    }
+
+    // MARK: Opening
+
+    func openHome() {
+        if let existing = controllers["home"] { existing.show(); return }
+        worker.async {
+            let result = CLI.homeURL()
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let url): self.present(key: "home", url: url, title: "Roughdraft")
+                case .failure(let error): self.fail(error)
+                }
+            }
+        }
+    }
+
+    func openDocument(path: String) {
+        let standardized = (path as NSString).standardizingPath
+        if let existing = controllers[standardized] { existing.show(); return }
+        worker.async {
+            let result = CLI.documentURL(path: standardized)
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let url):
+                    self.present(key: standardized, url: url, title: (standardized as NSString).lastPathComponent)
+                case .failure(let error): self.fail(error)
+                }
+            }
+        }
+    }
+
+    private func present(key: String, url: URL, title: String) {
+        if let existing = controllers[key] { existing.show(); return }
+        let controller = DocumentWindowController(key: key, url: url, fallbackTitle: title)
+        controller.onClose = { [weak self] closedKey in self?.controllers.removeValue(forKey: closedKey) }
+        controllers[key] = controller
+        controller.show()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func fail(_ error: AppError) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Roughdraft could not open"
+        alert.informativeText = error.message
+        alert.runModal()
+        if controllers.isEmpty { NSApp.terminate(nil) }
+    }
+
+    // MARK: Menu actions
+
+    @objc func openDocumentPanel(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = []
+        panel.allowsOtherFileTypes = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose a Markdown file"
+        if panel.runModal() == .OK {
+            receivedFiles = true
+            panel.urls.forEach { openDocument(path: $0.path) }
+        }
+    }
+
+    private func activeController() -> DocumentWindowController? {
+        guard let window = NSApp.keyWindow else { return nil }
+        return controllers.values.first { $0.window === window }
+    }
+
+    @objc func reloadPage(_ sender: Any?) { activeController()?.webView.reload() }
+    @objc func zoomIn(_ sender: Any?) { activeController().map { $0.webView.pageZoom += 0.1 } }
+    @objc func zoomOut(_ sender: Any?) { activeController().map { $0.webView.pageZoom = max(0.4, $0.webView.pageZoom - 0.1) } }
+    @objc func zoomReset(_ sender: Any?) { activeController()?.webView.pageZoom = 1.0 }
+
+    // MARK: View options
+
+    private func applyViewOptionsEverywhere() {
+        controllers.values.forEach { $0.applyViewOptions() }
+    }
+
+    @objc func setWidth(_ sender: NSMenuItem) {
+        ViewOptions.shared.width = sender.representedObject as? String ?? "default"
+        applyViewOptionsEverywhere()
+    }
+
+    @objc func setTheme(_ sender: NSMenuItem) {
+        ViewOptions.shared.theme = sender.representedObject as? String ?? "system"
+        applyViewOptionsEverywhere()
+    }
+
+    @objc func setFont(_ sender: NSMenuItem) {
+        ViewOptions.shared.font = sender.representedObject as? String ?? "sans"
+        applyViewOptionsEverywhere()
+    }
+
+    @objc func setLineSpacing(_ sender: NSMenuItem) {
+        ViewOptions.shared.lineSpacing = sender.representedObject as? String ?? "normal"
+        applyViewOptionsEverywhere()
+    }
+
+    private func changeFontSize(by delta: Int) {
+        let options = ViewOptions.shared
+        let current = options.fontSize > 0 ? options.fontSize : ViewOptions.defaultFontSize
+        let range = ViewOptions.fontSizeRange
+        options.fontSize = min(range.upperBound, max(range.lowerBound, current + delta))
+        applyViewOptionsEverywhere()
+    }
+
+    @objc func textLarger(_ sender: Any?) { changeFontSize(by: 1) }
+    @objc func textSmaller(_ sender: Any?) { changeFontSize(by: -1) }
+    @objc func textDefaultSize(_ sender: Any?) {
+        ViewOptions.shared.fontSize = 0
+        applyViewOptionsEverywhere()
+    }
+
+    @objc func toggleFocus(_ sender: Any?) {
+        ViewOptions.shared.focus.toggle()
+        applyViewOptionsEverywhere()
+    }
+
+    @objc func toggleAlwaysOnTop(_ sender: Any?) {
+        guard let window = activeController()?.window else { return }
+        window.level = window.level == .floating ? .normal : .floating
+    }
+
+    @objc func resetViewOptions(_ sender: Any?) {
+        let options = ViewOptions.shared
+        options.width = "default"; options.theme = "system"; options.font = "sans"
+        options.lineSpacing = "normal"; options.fontSize = 0; options.focus = false
+        controllers.values.forEach { $0.webView.pageZoom = 1.0 }
+        applyViewOptionsEverywhere()
+    }
+
+    // MARK: Find, print, file
+
+    @objc func findInPage(_ sender: Any?) {
+        guard let controller = activeController() else { return }
+        let alert = NSAlert()
+        alert.messageText = "Find in document"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = lastFindQuery
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Find")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: controller.window) { [weak self] response in
+            guard response == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return }
+            self?.lastFindQuery = field.stringValue
+            controller.find(field.stringValue, backwards: false)
+        }
+    }
+
+    @objc func findNext(_ sender: Any?) {
+        guard !lastFindQuery.isEmpty else { return findInPage(sender) }
+        activeController()?.find(lastFindQuery, backwards: false)
+    }
+
+    @objc func findPrevious(_ sender: Any?) {
+        guard !lastFindQuery.isEmpty else { return findInPage(sender) }
+        activeController()?.find(lastFindQuery, backwards: true)
+    }
+
+    @objc func printDocument(_ sender: Any?) { activeController()?.printDocument() }
+
+    @objc func revealInFinder(_ sender: Any?) {
+        guard let path = activeController()?.filePath else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    @objc func copyFilePath(_ sender: Any?) {
+        guard let path = activeController()?.filePath else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let options = ViewOptions.shared
+        let id = menuItem.representedObject as? String
+        switch menuItem.action {
+        case #selector(setWidth(_:)): menuItem.state = id == options.width ? .on : .off
+        case #selector(setTheme(_:)): menuItem.state = id == options.theme ? .on : .off
+        case #selector(setFont(_:)): menuItem.state = id == options.font ? .on : .off
+        case #selector(setLineSpacing(_:)): menuItem.state = id == options.lineSpacing ? .on : .off
+        case #selector(toggleFocus(_:)): menuItem.state = options.focus ? .on : .off
+        case #selector(toggleAlwaysOnTop(_:)):
+            menuItem.state = activeController()?.window.level == .floating ? .on : .off
+            return activeController() != nil
+        case #selector(revealInFinder(_:)), #selector(copyFilePath(_:)):
+            return activeController()?.filePath != nil
+        case #selector(findInPage(_:)), #selector(findNext(_:)), #selector(findPrevious(_:)),
+             #selector(printDocument(_:)), #selector(reloadPage(_:)),
+             #selector(zoomIn(_:)), #selector(zoomOut(_:)), #selector(zoomReset(_:)):
+            return activeController() != nil
+        default: break
+        }
+        return true
+    }
+
+    // MARK: Menu
+
+    private func buildMenu() {
+        let main = NSMenu()
+        NSApp.mainMenu = main
+
+        func submenu(_ title: String) -> NSMenu {
+            let item = NSMenuItem()
+            main.addItem(item)
+            let menu = NSMenu(title: title)
+            item.submenu = menu
+            return menu
+        }
+
+        let app = submenu("Roughdraft")
+        app.addItem(withTitle: "About Roughdraft", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide Roughdraft", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit Roughdraft", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let file = submenu("File")
+        let open = file.addItem(withTitle: "Open…", action: #selector(openDocumentPanel(_:)), keyEquivalent: "o")
+        open.target = self
+        file.addItem(.separator())
+        let reveal = file.addItem(withTitle: "Reveal in Finder", action: #selector(revealInFinder(_:)), keyEquivalent: "r")
+        reveal.keyEquivalentModifierMask = [.command, .shift]
+        reveal.target = self
+        let copyPath = file.addItem(withTitle: "Copy File Path", action: #selector(copyFilePath(_:)), keyEquivalent: "c")
+        copyPath.keyEquivalentModifierMask = [.command, .option]
+        copyPath.target = self
+        file.addItem(.separator())
+        file.addItem(withTitle: "Print…", action: #selector(printDocument(_:)), keyEquivalent: "p").target = self
+        file.addItem(.separator())
+        file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+
+        let edit = submenu("Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Find…", action: #selector(findInPage(_:)), keyEquivalent: "f").target = self
+        edit.addItem(withTitle: "Find Next", action: #selector(findNext(_:)), keyEquivalent: "g").target = self
+        let findPrev = edit.addItem(withTitle: "Find Previous", action: #selector(findPrevious(_:)), keyEquivalent: "g")
+        findPrev.keyEquivalentModifierMask = [.command, .shift]
+        findPrev.target = self
+
+        let view = submenu("View")
+        func choices(_ title: String, _ options: [(id: String, title: String)], _ action: Selector,
+                     keys: [String: String] = [:]) {
+            let item = view.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            let menu = NSMenu(title: title)
+            for option in options {
+                let entry = menu.addItem(withTitle: option.title, action: action, keyEquivalent: keys[option.id] ?? "")
+                entry.representedObject = option.id
+                entry.target = self
+            }
+            item.submenu = menu
+        }
+
+        choices("Page Width", ViewOptions.widths, #selector(setWidth(_:)), keys: ["default": "1", "wide": "2", "wider": "3", "full": "4"])
+        choices("Theme", ViewOptions.themes, #selector(setTheme(_:)))
+        choices("Font", ViewOptions.fonts, #selector(setFont(_:)))
+        choices("Line Spacing", ViewOptions.lineSpacings, #selector(setLineSpacing(_:)))
+        view.addItem(.separator())
+        let larger = view.addItem(withTitle: "Larger Text", action: #selector(textLarger(_:)), keyEquivalent: "+")
+        larger.keyEquivalentModifierMask = [.command, .option]
+        larger.target = self
+        let smaller = view.addItem(withTitle: "Smaller Text", action: #selector(textSmaller(_:)), keyEquivalent: "-")
+        smaller.keyEquivalentModifierMask = [.command, .option]
+        smaller.target = self
+        let defaultSize = view.addItem(withTitle: "Default Text Size", action: #selector(textDefaultSize(_:)), keyEquivalent: "0")
+        defaultSize.keyEquivalentModifierMask = [.command, .option]
+        defaultSize.target = self
+        view.addItem(.separator())
+        view.addItem(withTitle: "Zoom Page In", action: #selector(zoomIn(_:)), keyEquivalent: "+").target = self
+        view.addItem(withTitle: "Zoom Page Out", action: #selector(zoomOut(_:)), keyEquivalent: "-").target = self
+        view.addItem(withTitle: "Actual Page Size", action: #selector(zoomReset(_:)), keyEquivalent: "0").target = self
+        view.addItem(.separator())
+        let focus = view.addItem(withTitle: "Focus Mode", action: #selector(toggleFocus(_:)), keyEquivalent: "f")
+        focus.keyEquivalentModifierMask = [.command, .shift]
+        focus.target = self
+        let onTop = view.addItem(withTitle: "Keep Window on Top", action: #selector(toggleAlwaysOnTop(_:)), keyEquivalent: "t")
+        onTop.keyEquivalentModifierMask = [.command, .option]
+        onTop.target = self
+        view.addItem(.separator())
+        view.addItem(withTitle: "Reset View Options", action: #selector(resetViewOptions(_:)), keyEquivalent: "").target = self
+        view.addItem(withTitle: "Reload", action: #selector(reloadPage(_:)), keyEquivalent: "r").target = self
+        view.addItem(.separator())
+        let fullScreen = view.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreen.keyEquivalentModifierMask = [.command, .control]
+
+        let windowMenu = submenu("Window")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        NSApp.windowsMenu = windowMenu
+    }
+}
+
+let application = NSApplication.shared
+let delegate = AppDelegate()
+application.delegate = delegate
+application.setActivationPolicy(.regular)
+application.run()
