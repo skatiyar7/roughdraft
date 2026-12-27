@@ -1,5 +1,4 @@
 import { generateHTML, generateJSON, type JSONContent } from "@tiptap/core";
-import { currentUserAuthorId } from "../author";
 import {
   Marked,
   type RendererThis,
@@ -10,20 +9,21 @@ import {
 } from "marked";
 import type TurndownService from "turndown";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { currentUserAuthorId } from "../author";
 import {
-  createEditorExtensions,
   type CriticChangeAttrs,
   type CriticChangeKind,
+  createEditorExtensions,
 } from "../editor-extensions";
 import {
+  appendYamlEndmatter,
   createMarkedRenderer,
   createTurndownService,
+  type MarkdownOptions,
   normalizeBlockSpacing,
-  appendYamlEndmatter,
   prependYamlFrontmatter,
   protectRichTextRoundTripMarkdown,
   splitYamlDocumentMetadata,
-  type MarkdownOptions,
 } from "../markdown";
 
 export interface CriticComment {
@@ -68,6 +68,9 @@ interface CriticChangeToken {
 
 const extensions = createEditorExtensions("");
 const criticCommentAnchorPattern = /^\{==([\s\S]+?)==\}/;
+/** A highlight with no comment: the reader's own emphasis. */
+const criticEmphasisPattern =
+  /^\{==([\s\S]+?)==\}(?:\{mark="(highlight|underline)"\})?/;
 const criticCommentBlockPattern =
   /^\{>>([\s\S]*?)<<\}(?:(\{@([\s\S]+?)@\})|(\{(?:\s*[A-Za-z][A-Za-z0-9_-]*="(?:\\[\s\S]|[^"\\])*")+\s*\})|(\{#[A-Za-z][A-Za-z0-9_-]*\}))?/;
 const criticAdditionPattern = /^\{\+\+([\s\S]+?)\+\+\}/;
@@ -1058,6 +1061,46 @@ function addCriticCommentRule(
   });
 }
 
+function isInsideCommentAnchor(node: Node): boolean {
+  for (let parent = node.parentNode; parent; parent = parent.parentNode) {
+    if (
+      parent.nodeType === 1 &&
+      (parent as HTMLElement).hasAttribute("data-comment-ids")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function addCriticEmphasisRule(service: TurndownService) {
+  service.addRule("criticEmphasis", {
+    filter: (node) =>
+      node.nodeName === "MARK" &&
+      (node as HTMLElement).hasAttribute("data-rd-emphasis"),
+    replacement(content, node) {
+      // A comment's own highlight wins: the format has no nested highlights.
+      if (
+        !content.trim() ||
+        content.includes("{==") ||
+        isInsideCommentAnchor(node as Node)
+      ) {
+        return content;
+      }
+
+      const leading = content.match(/^\s*/)?.[0] ?? "";
+      const trailing = content.match(/\s*$/)?.[0] ?? "";
+      const inner = content.slice(
+        leading.length,
+        content.length - trailing.length,
+      );
+      const style = (node as HTMLElement).getAttribute("data-rd-emphasis");
+      const suffix = style === "underline" ? '{mark="underline"}' : "";
+      return `${leading}{==${inner}==}${suffix}${trailing}`;
+    },
+  });
+}
+
 function addCriticCodeBlockRule(service: TurndownService) {
   service.addRule("criticCodeBlock", {
     filter: (node) => {
@@ -1295,6 +1338,35 @@ function createCriticMarked(
         childTokens: ["tokens"],
       } satisfies TokenizerAndRendererExtension,
       {
+        // Runs after criticCommentAnchor, so it only sees highlights that
+        // have no comment attached.
+        name: "criticEmphasis",
+        level: "inline",
+        start(src: string) {
+          return src.indexOf("{==");
+        },
+        tokenizer(this: TokenizerThis, src: string) {
+          const match = src.match(criticEmphasisPattern);
+          if (!match) return undefined;
+          // A highlight followed by a comment is that comment's anchor.
+          const anchorLength = src.indexOf("==}") + 3;
+          if (src.startsWith("{>>", anchorLength)) return undefined;
+          return {
+            type: "criticEmphasis",
+            raw: match[0],
+            style: match[2] === "underline" ? "underline" : "highlight",
+            tokens: this.lexer.inlineTokens(match[1]),
+          };
+        },
+        renderer(this: RendererThis, token: Tokens.Generic) {
+          const style = token.style === "underline" ? "underline" : "highlight";
+          return `<mark data-rd-emphasis="${style}">${this.parser.parseInline(
+            token.tokens ?? [],
+          )}</mark>`;
+        },
+        childTokens: ["tokens"],
+      } satisfies TokenizerAndRendererExtension,
+      {
         name: "criticStandaloneComment",
         level: "inline",
         start(src: string) {
@@ -1508,6 +1580,7 @@ export function editorStateToCriticMarkdown(
   const useEndmatter = Boolean(sourceEndmatter);
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, comments, useEndmatter);
+  addCriticEmphasisRule(service);
   addCriticCodeBlockRule(service);
   const endmatter = serializeReviewEndmatter(
     sourceEndmatter,

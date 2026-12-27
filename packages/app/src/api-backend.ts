@@ -1,7 +1,9 @@
+import { currentUserAuthorId } from "./author";
 import {
   type BackendInfo,
   type CompleteReviewOptions,
   type CompleteReviewResult,
+  type FileHistory,
   type MarkdownFileChangeEvent,
   MarkdownFileConflictError,
   type Page,
@@ -9,7 +11,6 @@ import {
   type StorageBackend,
   type StoredAsset,
 } from "./storage";
-import { currentUserAuthorId } from "./author";
 
 export class ApiBackend implements StorageBackend {
   info: BackendInfo;
@@ -40,6 +41,47 @@ export class ApiBackend implements StorageBackend {
     });
 
     return `${url.pathname}${url.search}`;
+  }
+
+  async getFileHistory(
+    relativePath: string,
+    branch?: string | null,
+  ): Promise<FileHistory> {
+    const res = await fetch(
+      this.buildUrl("/api/git/history", {
+        path: relativePath,
+        ...(branch ? { branch } : {}),
+      }),
+    );
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      throw new Error(body?.error || `Failed to read history: ${res.status}`);
+    }
+    return res.json();
+  }
+
+  async getFileVersion(
+    relativePath: string,
+    revision: string,
+    pathAtRevision?: string,
+  ): Promise<string> {
+    const res = await fetch(
+      this.buildUrl("/api/git/version", {
+        path: relativePath,
+        rev: revision,
+        ...(pathAtRevision ? { at: pathAtRevision } : {}),
+      }),
+    );
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      throw new Error(body?.error || `Failed to read version: ${res.status}`);
+    }
+    const payload = (await res.json()) as { content: string };
+    return payload.content;
   }
 
   async getMarkdownFile(relativePath: string): Promise<Page> {

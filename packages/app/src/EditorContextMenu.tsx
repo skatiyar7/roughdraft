@@ -7,6 +7,7 @@ import {
   Code2,
   Check,
   ExternalLink,
+  Highlighter,
   Italic,
   Link2,
   List,
@@ -14,12 +15,16 @@ import {
   MessageSquarePlus,
   Quote,
   Trash2,
+  Underline,
   X,
 } from "lucide-react";
 import {
   getAddCommentShortcutLabel,
+  getEmphasisShortcutLabel,
+  matchEmphasisShortcut,
   matchesAddCommentShortcut,
 } from "./comment-shortcuts";
+import type { EmphasisStyle } from "./editor-extensions";
 import {
   Tooltip,
   TooltipContent,
@@ -36,6 +41,8 @@ interface EditorContextMenuProps {
   onSuggestDeletion?: () => void;
   onSuggestReplacement?: () => void;
   onSuggestInsertion?: () => void;
+  /** Allow the reader's own highlight and underline marks (off in viewing mode). */
+  emphasisEnabled?: boolean;
   children: ReactNode;
 }
 
@@ -215,6 +222,7 @@ export function EditorContextMenu({
   onSuggestDeletion,
   onSuggestReplacement,
   onSuggestInsertion,
+  emphasisEnabled = false,
   children,
 }: EditorContextMenuProps) {
   const [position, setPosition] = useState<MenuPosition | null>(null);
@@ -245,6 +253,21 @@ export function EditorContextMenu({
   const linkPopoverRef = useRef<HTMLDivElement>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
   const shortcutLabel = getAddCommentShortcutLabel(getNavigatorPlatform());
+  const highlightShortcutLabel = getEmphasisShortcutLabel(
+    "highlight",
+    getNavigatorPlatform(),
+  );
+  const underlineShortcutLabel = getEmphasisShortcutLabel(
+    "underline",
+    getNavigatorPlatform(),
+  );
+  const toggleEmphasis = useCallback(
+    (style: EmphasisStyle) => {
+      if (!editor || !emphasisEnabled) return;
+      editor.chain().focus().toggleEmphasis(style).run();
+    },
+    [editor, emphasisEnabled],
+  );
   const selectionMenuState = useEditorState({
     editor,
     selector: ({ editor: currentEditor }) => ({
@@ -255,6 +278,14 @@ export function EditorContextMenu({
       isOrderedListActive: currentEditor?.isActive("orderedList") ?? false,
       isBlockquoteActive: currentEditor?.isActive("blockquote") ?? false,
       isLinkActive: currentEditor?.isActive("link") ?? false,
+      isHighlightActive:
+        currentEditor?.isActive("emphasisMark", { style: "highlight" }) ??
+        false,
+      isUnderlineActive:
+        currentEditor?.isActive("emphasisMark", { style: "underline" }) ??
+        false,
+      canEmphasize:
+        currentEditor?.can().toggleEmphasis("highlight") ?? false,
       activeCriticChangeId:
         (currentEditor?.getAttributes("criticChange").changeId as
           | string
@@ -280,6 +311,9 @@ export function EditorContextMenu({
     isOrderedListActive: false,
     isBlockquoteActive: false,
     isLinkActive: false,
+    isHighlightActive: false,
+    isUnderlineActive: false,
+    canEmphasize: false,
     activeCriticChangeId: null,
     canToggleBold: false,
     canToggleItalic: false,
@@ -553,6 +587,22 @@ export function EditorContextMenu({
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      const emphasisStyle = matchEmphasisShortcut(
+        event,
+        getNavigatorPlatform(),
+      );
+      if (
+        emphasisStyle &&
+        emphasisEnabled &&
+        editor.isFocused &&
+        !editor.state.selection.empty
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        editor.chain().focus().toggleEmphasis(emphasisStyle).run();
+        return;
+      }
+
       if (
         !onAddComment ||
         !editor.isFocused ||
@@ -589,7 +639,13 @@ export function EditorContextMenu({
       window.removeEventListener("resize", schedulePositionUpdate);
       window.removeEventListener("scroll", schedulePositionUpdate, true);
     };
-  }, [editor, onAddComment, updateLinkPopover, updateSelectionActionPosition]);
+  }, [
+    editor,
+    emphasisEnabled,
+    onAddComment,
+    updateLinkPopover,
+    updateSelectionActionPosition,
+  ]);
 
   useEffect(() => {
     if (!linkPopoverState) return;
@@ -759,6 +815,28 @@ export function EditorContextMenu({
                 active={selectionMenuState.isLinkActive}
                 onClick={openLinkPopover}
               />
+              {emphasisEnabled ? (
+                <>
+                  <div
+                    className="mx-0.5 h-6 w-px bg-slate-200 dark:bg-slate-700"
+                    aria-hidden="true"
+                  />
+                  <SelectionMenuButton
+                    label={`Highlight for later (${highlightShortcutLabel})`}
+                    icon={<Highlighter className="size-4" />}
+                    active={selectionMenuState.isHighlightActive}
+                    disabled={!selectionMenuState.canEmphasize}
+                    onClick={() => toggleEmphasis("highlight")}
+                  />
+                  <SelectionMenuButton
+                    label={`Underline for later (${underlineShortcutLabel})`}
+                    icon={<Underline className="size-4" />}
+                    active={selectionMenuState.isUnderlineActive}
+                    disabled={!selectionMenuState.canEmphasize}
+                    onClick={() => toggleEmphasis("underline")}
+                  />
+                </>
+              ) : null}
             </div>
             {selectionMenuState.activeCriticChangeId ? (
               <div className="grid grid-cols-2 gap-1">
@@ -946,6 +1024,48 @@ export function EditorContextMenu({
               {shortcutLabel}
             </span>
           </button>
+          {emphasisEnabled ? (
+            <>
+              <button
+                type="button"
+                data-testid="editor-context-menu-action-highlight"
+                className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!selectionMenuState.canEmphasize}
+                onClick={() => {
+                  toggleEmphasis("highlight");
+                  close();
+                }}
+              >
+                <span>
+                  {selectionMenuState.isHighlightActive
+                    ? "Remove highlight"
+                    : "Highlight"}
+                </span>
+                <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                  {highlightShortcutLabel}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="editor-context-menu-action-underline"
+                className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!selectionMenuState.canEmphasize}
+                onClick={() => {
+                  toggleEmphasis("underline");
+                  close();
+                }}
+              >
+                <span>
+                  {selectionMenuState.isUnderlineActive
+                    ? "Remove underline"
+                    : "Underline"}
+                </span>
+                <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                  {underlineShortcutLabel}
+                </span>
+              </button>
+            </>
+          ) : null}
           <button
             type="button"
             data-testid="editor-context-menu-action-suggest-insertion"

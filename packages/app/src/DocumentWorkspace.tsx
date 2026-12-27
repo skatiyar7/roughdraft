@@ -6,6 +6,7 @@ import {
   CodeXml,
   Copy,
   Eye,
+  History,
   Loader2,
   MessageSquarePlus,
   PencilLine,
@@ -38,6 +39,7 @@ import {
   criticMarkdownHasReviewRail,
   criticMarkdownToRenderedHtml,
 } from "./critic-markup";
+import { HistoryPanel } from "./HistoryPanel";
 import { cn } from "./lib/utils";
 import {
   type DocumentInteractionMode,
@@ -420,6 +422,28 @@ export function DocumentWorkspace({
 }: DocumentWorkspaceProps) {
   const [documentInteractionMode, setDocumentInteractionMode] =
     useState<DocumentInteractionMode>("suggesting");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyAvailable =
+    !!backend?.getFileHistory &&
+    !!backend.getFileVersion &&
+    !!activeDocumentPath;
+
+  // The macOS app's File > Show History menu item calls this.
+  useEffect(() => {
+    if (!historyAvailable) return;
+    const showHistory = () => setHistoryOpen(true);
+    (
+      window as Window & { __roughdraftShowHistory?: () => void }
+    ).__roughdraftShowHistory = showHistory;
+    return () => {
+      const target = window as Window & {
+        __roughdraftShowHistory?: () => void;
+      };
+      if (target.__roughdraftShowHistory === showHistory) {
+        delete target.__roughdraftShowHistory;
+      }
+    };
+  }, [historyAvailable]);
   const [saveState, setSaveState] = useState<DocumentSaveState>("saved");
   const [reviewHandoffState, setReviewHandoffState] =
     useState<ReviewHandoffState>("idle");
@@ -1087,6 +1111,30 @@ export function DocumentWorkspace({
                     </div>
                   </PopoverContent>
                 </Popover>
+                {historyAvailable ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          data-testid="document-history-trigger"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full px-1 py-0.5 text-[0.8rem] font-medium tracking-[0.01em] text-stone-400 outline-none transition hover:text-stone-500 focus-visible:ring-2 focus-visible:ring-stone-300/70 dark:text-slate-400 dark:hover:text-slate-300 dark:focus-visible:ring-slate-600/70"
+                          aria-label="Show history"
+                        >
+                          <History
+                            className="size-[0.8rem]"
+                            aria-hidden="true"
+                          />
+                          History
+                        </button>
+                      }
+                      onClick={() => setHistoryOpen(true)}
+                    />
+                    <TooltipContent>
+                      Checkpoints and changes from git
+                    </TooltipContent>
+                  </Tooltip>
+                ) : null}
                 <div className="ml-auto inline-flex h-[1.25rem] shrink-0 items-center">
                   <Select<DocumentInteractionMode>
                     value={documentInteractionMode}
@@ -1126,6 +1174,15 @@ export function DocumentWorkspace({
               </div>
             </div>
           </div>
+        ) : null}
+        {historyAvailable && backend && activeDocumentPath ? (
+          <HistoryPanel
+            open={historyOpen}
+            onOpenChange={setHistoryOpen}
+            backend={backend}
+            documentPath={activeDocumentPath}
+            filename={documentFilenameLabel}
+          />
         ) : null}
         {documentPage ? (
           backend ? (

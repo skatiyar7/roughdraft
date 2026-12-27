@@ -49,6 +49,30 @@ export interface BackendInfo {
   originPath?: string;
 }
 
+export interface FileCheckpoint {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  authorName: string;
+  date: string;
+  /** Path inside the repository at this commit. */
+  path: string;
+}
+
+export type FileHistory =
+  | {
+      available: true;
+      repoRoot: string;
+      file: string;
+      currentBranch: string | null;
+      branch: string;
+      branches: string[];
+      commits: FileCheckpoint[];
+      uncommittedChanges: boolean;
+      truncated: boolean;
+    }
+  | { available: false; reason: string };
+
 export interface StorageBackend {
   info: BackendInfo;
   canManageProjects: boolean;
@@ -70,4 +94,14 @@ export interface StorageBackend {
   saveAsset(file: File): Promise<StoredAsset>;
   resolveFileUrl(path: string): string | null;
   openProject(path: string): Promise<void>;
+  /** Git history of a Markdown file. Only backends that read files on disk have it. */
+  getFileHistory?(
+    relativePath: string,
+    branch?: string | null,
+  ): Promise<FileHistory>;
+  getFileVersion?(
+    relativePath: string,
+    revision: string,
+    pathAtRevision?: string,
+  ): Promise<string>;
 }

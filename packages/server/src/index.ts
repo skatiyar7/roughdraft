@@ -15,6 +15,11 @@ import {
   ROUGHDRAFT_PUBLIC_HOST,
   resolveBindHosts,
 } from "./network.js";
+import {
+  GitHistoryError,
+  getFileAtRevision,
+  getFileHistory,
+} from "./git-history.js";
 import { ReviewEventQueue } from "./review-events.js";
 import { resolveUpdateStatus } from "./update-status.js";
 
@@ -579,6 +584,55 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     }
 
     res.json(markdownPageFromFile(relativePath, absolutePath));
+  });
+
+  function gitMarkdownPathFromRequest(req: Request, res: Response) {
+    const projectDir = projectDirFromRequest(req, res);
+    if (!projectDir) return null;
+
+    const relativePath =
+      typeof req.query.path === "string" ? req.query.path : "";
+    const absolutePath = ensureProjectPath(projectDir, relativePath);
+    if (!absolutePath?.toLowerCase().endsWith(".md")) {
+      res.status(404).json({ error: "Markdown file not found" });
+      return null;
+    }
+    return absolutePath;
+  }
+
+  function sendGitError(res: Response, error: unknown) {
+    const status = error instanceof GitHistoryError ? error.status : 500;
+    const message =
+      error instanceof Error ? error.message : "Could not read git history";
+    res.status(status).json({ error: message });
+  }
+
+  // Read-only git history of one Markdown file: branches and checkpoints.
+  app.get("/api/git/history", async (req, res) => {
+    const absolutePath = gitMarkdownPathFromRequest(req, res);
+    if (!absolutePath) return;
+
+    try {
+      const branch =
+        typeof req.query.branch === "string" ? req.query.branch : null;
+      res.json(await getFileHistory(absolutePath, { branch }));
+    } catch (error) {
+      sendGitError(res, error);
+    }
+  });
+
+  // The file's content at one checkpoint.
+  app.get("/api/git/version", async (req, res) => {
+    const absolutePath = gitMarkdownPathFromRequest(req, res);
+    if (!absolutePath) return;
+
+    try {
+      const revision = typeof req.query.rev === "string" ? req.query.rev : "";
+      const atPath = typeof req.query.at === "string" ? req.query.at : null;
+      res.json(await getFileAtRevision(absolutePath, revision, atPath));
+    } catch (error) {
+      sendGitError(res, error);
+    }
   });
 
   app.get("/api/markdown-file/events", (req, res) => {

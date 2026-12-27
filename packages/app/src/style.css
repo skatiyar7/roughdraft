@@ -87,6 +87,28 @@
     animation: review-handoff-robots-hop 400ms ease-out;
   }
 
+  .history-rendered .history-critic-ins {
+    @apply rounded-sm bg-emerald-100 text-emerald-900 no-underline dark:bg-emerald-900/60 dark:text-emerald-100;
+  }
+
+  .history-rendered .history-critic-del {
+    @apply rounded-sm bg-rose-100 text-rose-900 dark:bg-rose-900/60 dark:text-rose-100;
+  }
+
+  .history-rendered .history-critic-mark {
+    @apply rounded-sm bg-amber-100 text-inherit dark:bg-amber-900/50;
+  }
+
+  .history-rendered .history-critic-underline {
+    text-decoration-color: #8b5cf6;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+
+  .history-rendered .history-critic-comment {
+    @apply mx-1 rounded-md border border-stone-200 bg-stone-50 px-1.5 py-px text-[0.8em] text-stone-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300;
+  }
+
   .tiptap {
     @apply min-h-[120px] text-slate-800 dark:text-slate-200 outline-none;
     --editor-font-size: 16px;
@@ -133,6 +155,36 @@
 
   .tiptap a {
     @apply text-sky-700 dark:text-sky-400 underline decoration-sky-500/50 dark:decoration-sky-400/50 underline-offset-4;
+  }
+
+  /* The reader's own emphasis, kept apart from comments (yellow) and
+     suggestions (green and red). */
+  .tiptap mark.rd-emphasis {
+    color: inherit;
+    border-radius: 2px;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+
+  .tiptap mark.rd-emphasis-highlight {
+    background-color: #e9ddff;
+    padding: 0 1px;
+  }
+
+  .dark .tiptap mark.rd-emphasis-highlight {
+    background-color: rgb(124 58 237 / 0.38);
+  }
+
+  .tiptap mark.rd-emphasis-underline {
+    background-color: transparent;
+    text-decoration-line: underline;
+    text-decoration-color: #8b5cf6;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+
+  .dark .tiptap mark.rd-emphasis-underline {
+    text-decoration-color: #a78bfa;
   }
 
   .tiptap .comment-anchor {

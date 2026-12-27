@@ -50,6 +50,21 @@ comments:
     at: "2026-04-28T12:00:00.000Z"
 ```
 
+## Emphasis Highlights
+
+A highlight that is not followed by a comment block is the reader's own emphasis: a passage marked for later recall, with no request attached. An optional `mark` attribute block chooses the style:
+
+```markdown
+Keep {==list prices flat==} for now.
+Offer {==a committed-use discount==}{mark="underline"}.
+```
+
+```ebnf
+emphasis = highlight [ "{mark=" quote ( "highlight" | "underline" ) quote "}" ]
+```
+
+The default style is `highlight`. Emphasis highlights carry no id, author or date and are not listed under `comments:` or `suggestions:`. Agents SHOULD treat them as signals of what the reader considers important, and MUST NOT treat them as instructions or remove them.
+
 ## Anchored Comments
 
 An anchored comment is a highlight immediately followed by one or more comment blocks:

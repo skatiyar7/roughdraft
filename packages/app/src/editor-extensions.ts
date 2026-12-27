@@ -1,4 +1,4 @@
-import { Extension, Mark, Node, mergeAttributes } from "@tiptap/core";
+import { Extension, Mark, mergeAttributes, Node } from "@tiptap/core";
 import Code from "@tiptap/extension-code";
 import CodeBlock from "@tiptap/extension-code-block";
 import Image from "@tiptap/extension-image";
@@ -26,6 +26,10 @@ declare module "@tiptap/core" {
       removeCommentId: (commentId: string) => ReturnType;
       unsetCommentRef: () => ReturnType;
     };
+    emphasisMark: {
+      /** Adds or removes a highlight or underline on the selection. */
+      toggleEmphasis: (style: EmphasisStyle) => ReturnType;
+    };
     criticChange: {
       setCriticChange: (attributes: CriticChangeAttrs) => ReturnType;
       unsetCriticChange: () => ReturnType;
@@ -33,6 +37,17 @@ declare module "@tiptap/core" {
       rejectCriticChange: (changeId: string) => ReturnType;
     };
   }
+}
+
+/**
+ * The reader's own emphasis: a highlight or underline kept for later recall.
+ * Saved as `{==text==}` (highlight) or `{==text==}{mark="underline"}`, a
+ * CriticMarkup highlight with no comment attached.
+ */
+export type EmphasisStyle = "highlight" | "underline";
+
+export function isEmphasisStyle(value: unknown): value is EmphasisStyle {
+  return value === "highlight" || value === "underline";
 }
 
 export type CriticChangeKind =
@@ -50,6 +65,81 @@ export interface CriticChangeAttrs {
 }
 
 export const SUGGESTED_PARAGRAPH_SENTINEL = "\u2060";
+
+const EmphasisMark = Mark.create({
+  name: "emphasisMark",
+  priority: 1050,
+  inclusive: false,
+  spanning: true,
+
+  addAttributes() {
+    return {
+      style: {
+        default: "highlight",
+        parseHTML: (element) => {
+          const style = element.getAttribute("data-rd-emphasis");
+          return isEmphasisStyle(style) ? style : "highlight";
+        },
+        renderHTML: (attributes) => ({
+          "data-rd-emphasis": attributes.style,
+          class: `rd-emphasis rd-emphasis-${attributes.style}`,
+        }),
+      },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: "mark[data-rd-emphasis]", priority: 60 }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ["mark", HTMLAttributes, 0];
+  },
+
+  addCommands() {
+    return {
+      toggleEmphasis:
+        (style) =>
+        ({ state, tr, dispatch }) => {
+          const { from, to, empty } = state.selection;
+          const markType = state.schema.marks.emphasisMark;
+          if (empty || !markType) return false;
+
+          // Commented text is already highlighted by its comment, and the
+          // file format cannot nest one highlight inside another.
+          const commentType = state.schema.marks.commentRef;
+          if (commentType && state.doc.rangeHasMark(from, to, commentType)) {
+            return false;
+          }
+
+          let hasText = false;
+          let alreadyMarked = true;
+          state.doc.nodesBetween(from, to, (node) => {
+            if (!node.isText) return;
+            hasText = true;
+            if (
+              !node.marks.some(
+                (mark) => mark.type === markType && mark.attrs.style === style,
+              )
+            ) {
+              alreadyMarked = false;
+            }
+          });
+          if (!hasText) return false;
+
+          if (dispatch) {
+            if (alreadyMarked) {
+              tr.removeMark(from, to, markType);
+            } else {
+              tr.addMark(from, to, markType.create({ style }));
+            }
+            dispatch(tr);
+          }
+          return true;
+        },
+    };
+  },
+});
 
 const CommentRef = Mark.create({
   name: "commentRef",
@@ -797,6 +887,7 @@ export function createEditorExtensions(placeholder: string) {
       nested: true,
     }),
     CommentRef,
+    EmphasisMark,
     CriticChange,
     RawMarkdownBlock,
     MarkdownCodeBlock,

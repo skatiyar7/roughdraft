@@ -1970,6 +1970,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                     ? undefined
                     : handleSuggestInsertion
                 }
+                emphasisEnabled={interactionMode !== "viewing"}
               >
                 <div data-testid="rich-text-editor">
                   <EditorContent editor={editor} />

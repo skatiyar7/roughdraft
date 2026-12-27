@@ -97,6 +97,73 @@ after the tab it came from. The source document stays open and untouched.
   `packages/app/src/EditorContextMenu.tsx` opens it at once in a new tab. In a
   browser that is a new browser tab.
 
+## Highlight and underline for later
+
+In Suggesting or Editing mode, select text and use the highlighter or
+underline button in the selection menu, the right-click menu, or the
+shortcuts Cmd-Shift-H (highlight) and Cmd-Shift-U (underline). The same action
+removes the mark again. Both show in violet, apart from comments (yellow) and
+suggestions (green and red).
+
+They are saved as CriticMarkup highlights with no comment, so other tools and
+agents can read them:
+
+| Mark | In the file |
+| --- | --- |
+| Highlight | `{==text==}` |
+| Underline | `{==text==}{mark="underline"}` |
+
+- **Not a request.** The workspace agent rules treat them as your emphasis:
+  agents keep them in place and do not act on them.
+- **Commented text can't also be marked.** Its comment already highlights it,
+  and the format has no nested highlights, so the buttons are disabled there.
+  Adding a comment to marked text keeps the comment and drops the mark.
+- **Built in** `packages/app/src/editor-extensions.ts` (the `emphasisMark`
+  mark and `toggleEmphasis` command), `critic-markup/index.ts` (reading and
+  writing), `EditorContextMenu.tsx` (buttons, menu, shortcuts). Format note in
+  `docs/spec/roughdraft-flavored-markdown.md`. Tests in
+  `critic-emphasis.test.ts`.
+
+## History: checkpoints, branches and diffs
+
+For a file inside a git repository, the **History** button in the document
+header (or File, Show History…, Cmd-Y) opens a panel with the file's git
+history. It only reads from git: it never commits, checks out or changes files.
+
+- **Checkpoints.** Every commit that changed the file, newest first, with
+  message, author and date. Renames are followed, so commits from before a
+  rename still appear. "Current file" at the top is the file on disk now, and
+  is flagged when it has uncommitted changes.
+- **Branches.** The branch menu lists local branches. Picking one shows the
+  checkpoints for the file on that branch, without checking it out.
+- **View.** Shows the file as it was at a checkpoint, rendered or as source.
+  Comments and suggestions in it show as marks. From there, "Compare with
+  previous" and "Compare with current" open a diff.
+- **Compare.** Pick From and To (any checkpoint on the branch shown, or the
+  current file). Click a checkpoint in the list to set From, Shift-click to set
+  To; the arrows button swaps them. The diff is one column: removed text struck
+  through in red, added text in green, and a changed paragraph shows only the
+  words that changed. Unchanged runs fold to three lines of context.
+
+How it is built:
+
+| Part | File |
+| --- | --- |
+| Git reads (`git log --follow`, `git show`), run without a shell; branch names must be existing local branches and revisions must be hashes | `packages/server/src/git-history.ts` |
+| Routes `GET /api/git/history` and `GET /api/git/version` | `packages/server/src/index.ts` |
+| Line diff (Myers) with a word-level pass on changed paragraphs | `packages/app/src/text-diff.ts` |
+| The panel | `packages/app/src/HistoryPanel.tsx` |
+| History button, and `window.__roughdraftShowHistory` for the native menu | `packages/app/src/DocumentWorkspace.tsx` |
+
+Tests: `git-history.test.ts` (7, against a temporary repository) and
+`text-diff.test.ts` (9, including 300 random sequence pairs).
+
+Limits: the latest 200 checkpoints per branch; old versions are rendered
+read-only with plain marks for CriticMarkup, not in the editor; images in old
+versions resolve against the current file's folder. The server must be
+restarted (`roughdraft stop`, then reopen a file) after updating, because a
+running server keeps its old routes.
+
 ### Author name
 
 Roughdraft menu, Author Name…, sets the label written as `by` on your new
@@ -157,5 +224,15 @@ ad-hoc code signature, and registers the app with Launch Services.
   link back selected the existing tab. The Go and Window menu items, Shift for
   a background tab, the return to the source tab on close, and anchor scrolling
   were not exercised.
+- Highlight and underline were checked in a browser: existing marks render,
+  the selection-menu button and Cmd-Shift-U add marks, and the saved file has
+  the right markup. Removing a mark and the disabled state on commented text
+  were not exercised in the browser.
+- Existing upstream behaviour, not from these changes: saving drops the blank
+  line after a heading and adds a stray indented line inside some lists.
+- History was checked in a browser on a scratch repository (rename, second
+  branch, uncommitted edit): viewing, both compare buttons, From and To,
+  branch switching and the word-level diff. The native File, Show History item
+  was not clicked; the page hook it calls was.
 - Files always open as tabs of the front window; use Window, Move Tab to New
   Window for a separate window.

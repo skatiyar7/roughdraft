@@ -697,6 +697,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc func printDocument(_ sender: Any?) { activeController()?.printDocument() }
 
+    /// Opens the web app's History panel (git checkpoints and diffs) for this tab.
+    @objc func showHistory(_ sender: Any?) {
+        activeController()?.webView.evaluateJavaScript(
+            "window.__roughdraftShowHistory ? (window.__roughdraftShowHistory(), true) : false"
+        ) { result, _ in
+            if (result as? Bool) != true { NSSound.beep() }
+        }
+    }
+
     @objc func revealInFinder(_ sender: Any?) {
         guard let path = activeController()?.filePath else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
@@ -724,7 +733,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(goForward(_:)): return activeController()?.webView.canGoForward ?? false
         case #selector(goToSource(_:)): return sourceController() != nil
         case #selector(reopenClosedTab(_:)): return lastClosedPath() != nil
-        case #selector(revealInFinder(_:)), #selector(copyFilePath(_:)):
+        case #selector(revealInFinder(_:)), #selector(copyFilePath(_:)), #selector(showHistory(_:)):
             return activeController()?.filePath != nil
         case #selector(findInPage(_:)), #selector(findNext(_:)), #selector(findPrevious(_:)),
              #selector(printDocument(_:)), #selector(reloadPage(_:)),
@@ -771,6 +780,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let copyPath = file.addItem(withTitle: "Copy File Path", action: #selector(copyFilePath(_:)), keyEquivalent: "c")
         copyPath.keyEquivalentModifierMask = [.command, .option]
         copyPath.target = self
+        file.addItem(withTitle: "Show History…", action: #selector(showHistory(_:)), keyEquivalent: "y").target = self
         file.addItem(.separator())
         file.addItem(withTitle: "Print…", action: #selector(printDocument(_:)), keyEquivalent: "p").target = self
         file.addItem(.separator())
