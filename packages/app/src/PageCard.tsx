@@ -4,7 +4,7 @@ import { TextSelection } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-
+import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { CommentEditorList } from "./CommentEditorList";
 import {
   type CriticChangeAttrs,
@@ -16,6 +16,7 @@ import {
   editorStateToCriticMarkdown,
   getCommentDescendantIds,
 } from "./critic-markup";
+import { DocumentOutline } from "./DocumentOutline";
 import {
   type CriticChangeRailItem,
   DocumentReviewRail,
@@ -28,9 +29,9 @@ import {
   criticChangeHighlightPluginKey,
   SUGGESTED_PARAGRAPH_SENTINEL,
 } from "./editor-extensions";
+import { revealPosition, visibleAnchorElement } from "./heading-folds";
 import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
-import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
 import type { Page, StorageBackend } from "./storage";
 import { useCommentAnchorLayout } from "./useCommentAnchorLayout";
@@ -421,7 +422,7 @@ function getDocumentCriticChangeRailItems(
     const changeId = element.dataset.criticChangeId;
     if (!changeId) continue;
 
-    const rect = element.getBoundingClientRect();
+    const rect = visibleAnchorElement(element).getBoundingClientRect();
     const existing = anchors.get(changeId);
     const anchorTop = rect.top - editorRect.top;
     const anchorBottom = rect.bottom - editorRect.top;
@@ -1821,54 +1822,106 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     [emitMarkdownChange, measureLayout],
   );
 
-  const selectComment = useCallback((commentId: string) => {
-    setSelectedCommentId(commentId);
-  }, []);
-
-  const selectSuggestion = useCallback((changeId: string) => {
-    setSelectedChangeId(changeId);
-    setSelectedCommentId(null);
-  }, []);
-
-  const focusComment = useCallback((commentId: string) => {
+  // Selecting a card whose text sits in a folded section opens the section.
+  const revealPos = useCallback((pos: number | null) => {
     const currentEditor = editorRef.current;
-    if (!currentEditor) return;
+    if (!currentEditor || pos == null) return false;
+    return revealPosition(
+      currentEditor.state,
+      currentEditor.view.dispatch,
+      pos,
+    );
+  }, []);
 
-    setSelectedCommentId(commentId);
+  const revealComment = useCallback(
+    (commentId: string) => {
+      const currentEditor = editorRef.current;
+      const anchor = findCommentAnchorElement(currentEditor, commentId);
+      if (!currentEditor || !anchor) return;
+      let revealed = false;
+      try {
+        revealed = revealPos(currentEditor.view.posAtDOM(anchor, 0));
+      } catch {
+        // The anchor left the document between the lookup and now.
+      }
+      if (!revealed) return;
+      // The text was hidden under its heading; bring it into view.
+      requestAnimationFrame(() => {
+        findCommentAnchorElement(editorRef.current, commentId)?.scrollIntoView({
+          block: "center",
+          behavior: "smooth",
+        });
+      });
+    },
+    [revealPos],
+  );
 
-    const range = findCommentRange(currentEditor, commentId);
-    if (range) {
+  const selectComment = useCallback(
+    (commentId: string) => {
+      setSelectedCommentId(commentId);
+      revealComment(commentId);
+    },
+    [revealComment],
+  );
+
+  const selectSuggestion = useCallback(
+    (changeId: string) => {
+      setSelectedChangeId(changeId);
+      setSelectedCommentId(null);
+      revealPos(
+        getCriticChangeRange(editorRef.current, changeId)?.from ?? null,
+      );
+    },
+    [revealPos],
+  );
+
+  const focusComment = useCallback(
+    (commentId: string) => {
+      const currentEditor = editorRef.current;
+      if (!currentEditor) return;
+
+      setSelectedCommentId(commentId);
+      revealComment(commentId);
+
+      const range = findCommentRange(currentEditor, commentId);
+      if (range) {
+        currentEditor.commands.focus(undefined, { scrollIntoView: false });
+        currentEditor.view.dispatch(
+          currentEditor.state.tr.setSelection(
+            TextSelection.create(currentEditor.state.doc, range.from, range.to),
+          ),
+        );
+        return;
+      }
+
+      if (!findCommentAnchorElement(currentEditor, commentId)) return;
+
+      currentEditor.commands.focus(undefined, { scrollIntoView: false });
+    },
+    [revealComment],
+  );
+
+  const focusSuggestion = useCallback(
+    (changeId: string) => {
+      const currentEditor = editorRef.current;
+      if (!currentEditor) return;
+
+      setSelectedChangeId(changeId);
+      setSelectedCommentId(null);
+
+      const range = getCriticChangeRange(currentEditor, changeId);
+      revealPos(range?.from ?? null);
+      if (!range) return;
+
       currentEditor.commands.focus(undefined, { scrollIntoView: false });
       currentEditor.view.dispatch(
         currentEditor.state.tr.setSelection(
           TextSelection.create(currentEditor.state.doc, range.from, range.to),
         ),
       );
-      return;
-    }
-
-    if (!findCommentAnchorElement(currentEditor, commentId)) return;
-
-    currentEditor.commands.focus(undefined, { scrollIntoView: false });
-  }, []);
-
-  const focusSuggestion = useCallback((changeId: string) => {
-    const currentEditor = editorRef.current;
-    if (!currentEditor) return;
-
-    setSelectedChangeId(changeId);
-    setSelectedCommentId(null);
-
-    const range = getCriticChangeRange(currentEditor, changeId);
-    if (!range) return;
-
-    currentEditor.commands.focus(undefined, { scrollIntoView: false });
-    currentEditor.view.dispatch(
-      currentEditor.state.tr.setSelection(
-        TextSelection.create(currentEditor.state.doc, range.from, range.to),
-      ),
-    );
-  }, []);
+    },
+    [revealPos],
+  );
 
   const hasReviewRail = comments.size > 0 || criticChanges.length > 0;
   const documentShellRef =
@@ -1982,6 +2035,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         <DocumentReviewRail
           className={reviewRailClass}
           layout={layout === "embedded-demo" ? "flow" : "anchored"}
+          header={
+            layout === "embedded-demo" ? null : (
+              <DocumentOutline editor={editor} />
+            )
+          }
           testId="document-review-rail"
           commentGroups={commentGroups}
           comments={comments}

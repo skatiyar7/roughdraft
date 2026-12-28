@@ -11,6 +11,7 @@ import {
   type StorageBackend,
   type StoredAsset,
 } from "./storage";
+import { openVisibleEventSource } from "./visible-event-source";
 
 export class ApiBackend implements StorageBackend {
   info: BackendInfo;
@@ -133,25 +134,22 @@ export class ApiBackend implements StorageBackend {
     relativePath: string,
     onChange: (event: MarkdownFileChangeEvent) => void,
   ): () => void {
-    const source = new EventSource(
+    return openVisibleEventSource(
       this.buildUrl("/api/markdown-file/events", { path: relativePath }),
+      (source) => {
+        source.addEventListener("change", (event) => {
+          try {
+            onChange(JSON.parse((event as MessageEvent<string>).data));
+          } catch (error) {
+            console.error("Failed to read markdown file change event:", error);
+          }
+        });
+
+        source.onerror = (error) => {
+          console.error("Markdown file event stream failed:", error);
+        };
+      },
     );
-
-    source.addEventListener("change", (event) => {
-      try {
-        onChange(JSON.parse((event as MessageEvent<string>).data));
-      } catch (error) {
-        console.error("Failed to read markdown file change event:", error);
-      }
-    });
-
-    source.onerror = (error) => {
-      console.error("Markdown file event stream failed:", error);
-    };
-
-    return () => {
-      source.close();
-    };
   }
 
   async completeReview(

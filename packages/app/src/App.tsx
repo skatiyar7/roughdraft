@@ -63,6 +63,7 @@ import {
 } from "./storage";
 import { UpdateNotice } from "./UpdateNotice";
 import { fetchUpdateStatus, type UpdateStatus } from "./update-status";
+import { openVisibleEventSource } from "./visible-event-source";
 
 export type DocumentDiskChangeState =
   | "clean"
@@ -1550,7 +1551,6 @@ export function App() {
       sourceUrl.searchParams.set("path", requestedPathState.rawPath);
     }
 
-    const source = new EventSource(`${sourceUrl.pathname}${sourceUrl.search}`);
     const handleOpenRequest = (event: Event) => {
       try {
         const payload = JSON.parse((event as MessageEvent<string>).data) as {
@@ -1568,12 +1568,12 @@ export function App() {
       }
     };
 
-    source.addEventListener("open-request", handleOpenRequest);
-
-    return () => {
-      source.removeEventListener("open-request", handleOpenRequest);
-      source.close();
-    };
+    return openVisibleEventSource(
+      `${sourceUrl.pathname}${sourceUrl.search}`,
+      (source) => {
+        source.addEventListener("open-request", handleOpenRequest);
+      },
+    );
   }, [requestedPathState.rawPath]);
 
   useEffect(() => {

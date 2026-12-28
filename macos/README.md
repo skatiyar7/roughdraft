@@ -124,6 +124,53 @@ agents can read them:
   `docs/spec/roughdraft-flavored-markdown.md`. Tests in
   `critic-emphasis.test.ts`.
 
+## Outline and collapsible sections
+
+- **Outline.** A small pill at the top of the comment column names the
+  section you are reading. Click it for the list of headings; click a heading
+  to jump there. It floats over the column, so it takes no width and does not
+  move the comment cards, and it shows only where the comment column shows
+  (windows at least 1,100 px wide). The list also has Collapse all and Expand
+  all.
+- **Collapse a section.** Hover a heading and click the chevron in the left
+  margin. Option-click folds or opens every section. A folded heading ends in
+  an ellipsis. Folding changes only the view, never the file, and lasts until
+  the page reloads.
+- **Comments in a folded section** sit next to its heading. Clicking one opens
+  the section and scrolls to the commented text. Moving the cursor into a
+  folded section, or jumping there from the outline, also opens it.
+- **Built in** `packages/app/src/heading-folds.ts` (fold state, decorations,
+  hidden-anchor measuring), `DocumentOutline.tsx`, the `header` slot of
+  `DocumentReviewRail.tsx`, and the fold styles in `style.css`. Tests in
+  `heading-folds.test.ts`.
+
+## Comment card placement
+
+Two fixes in `packages/app/src/DocumentReviewRail.tsx` for cards that sat far
+below their text and jumped when clicked:
+
+- **Cards are short until selected.** An unselected thread shows the first
+  comment, clipped to a few lines, and a reply count. Full threads (some were
+  700 to 850 px tall) pushed every later card down the column, up to 1,800 px
+  from its text. Selecting a card opens the whole thread.
+- **The rail starts where the text starts.** Anchor positions are measured
+  from the top of the editor, but the rail began at the top of the page card,
+  above its padding, so every card sat about 60 px high. The rail now adds
+  that measured gap.
+
+## Many open tabs
+
+Browsers and WebKit allow about six connections to one server, and each open
+page held two live event streams (file changes, and open requests). With
+three or more pages open, new pages waited for a free connection and showed a
+blank window. Pages now close their streams while hidden (a background tab, a
+minimised window) and reopen them when shown; the server sends the file's
+current version when a stream opens, so a page catches up on changes made
+while it was hidden (`packages/app/src/visible-event-source.ts`, and the
+`/api/markdown-file/events` route in `packages/server/src/index.ts`). Tabs
+opened before this change keep the old behaviour until reloaded (View,
+Reload, Cmd-R).
+
 ## History: checkpoints, branches and diffs
 
 For a file inside a git repository, the **History** button in the document
@@ -236,3 +283,13 @@ ad-hoc code signature, and registers the app with Launch Services.
   was not clicked; the page hook it calls was.
 - Files always open as tabs of the front window; use Window, Move Tab to New
   Window for a separate window.
+- Card placement, the outline and folding were checked in a browser at
+  1,180 x 852 on a long reviewed document: cards line up with their text, an
+  outline jump lands on the heading, a comment in a folded section sits at
+  the heading and opens it when clicked. They were not checked in the native
+  app with the view options applied.
+- The many-tabs fix was checked in the native app: with nine tabs open, a new
+  tab loaded and the app held six connections, four of them from two tabs
+  still running the old page code. Upstream bug left as is: `findCommentRange`
+  in `PageCard.tsx` never looks inside paragraphs, so clicking a comment card
+  does not select its text.

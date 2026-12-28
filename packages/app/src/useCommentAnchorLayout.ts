@@ -1,10 +1,11 @@
 import type { Editor } from "@tiptap/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type CommentGroupAnchor,
   getCommentAnchorMeasurements,
   groupCommentAnchorMeasurements,
-  type CommentGroupAnchor,
 } from "./document-comments";
+import { visibleAnchorElement } from "./heading-folds";
 
 interface CommentAnchorLayoutState {
   commentGroups: CommentGroupAnchor[];
@@ -49,9 +50,19 @@ export function useCommentAnchorLayout(editor: Editor | null, enabled = true) {
       }
 
       const editorRect = editorElement.getBoundingClientRect();
-      const anchorElements = editorElement.querySelectorAll<HTMLElement>(
-        ".comment-anchor[data-comment-ids]",
-      );
+      const anchorElements = [
+        ...editorElement.querySelectorAll<HTMLElement>(
+          ".comment-anchor[data-comment-ids]",
+        ),
+      ].map((element) => {
+        const visible = visibleAnchorElement(element);
+        if (visible === element) return element;
+        // Measure the heading's box, keep the anchor's comment ids.
+        return {
+          dataset: element.dataset,
+          getBoundingClientRect: () => visible.getBoundingClientRect(),
+        };
+      });
       const measurements = getCommentAnchorMeasurements(
         anchorElements,
         editorRect.top,

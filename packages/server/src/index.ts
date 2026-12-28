@@ -10,16 +10,16 @@ import {
 } from "@roughdraft/rfm";
 import express, { type Express, type Request, type Response } from "express";
 import {
+  GitHistoryError,
+  getFileAtRevision,
+  getFileHistory,
+} from "./git-history.js";
+import {
   hasNonLoopbackHost,
   ROUGHDRAFT_DEFAULT_PORT,
   ROUGHDRAFT_PUBLIC_HOST,
   resolveBindHosts,
 } from "./network.js";
-import {
-  GitHistoryError,
-  getFileAtRevision,
-  getFileHistory,
-} from "./git-history.js";
 import { ReviewEventQueue } from "./review-events.js";
 import { resolveUpdateStatus } from "./update-status.js";
 
@@ -681,6 +681,15 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
       sendChange(current);
     };
+
+    // Report the current state at once: a page that closed its stream while
+    // hidden learns on reconnect whether the file changed in the meantime.
+    // The page ignores a version it already has.
+    try {
+      sendChange(fs.statSync(absolutePath));
+    } catch {
+      // The file vanished between the checks; the watcher reports it.
+    }
 
     fs.watchFile(absolutePath, { interval: 500 }, listener);
 

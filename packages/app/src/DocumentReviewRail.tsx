@@ -2,6 +2,7 @@ import type { Editor } from "@tiptap/react";
 import { Check, Reply, X } from "lucide-react";
 import {
   type CSSProperties,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -10,10 +11,10 @@ import {
   useState,
 } from "react";
 import {
-  CommentEditorList,
   type CommentActionDefinition,
   type CommentActionsRenderContext,
   type CommentContentRenderContext,
+  CommentEditorList,
 } from "./CommentEditorList";
 import type {
   CriticChangeAttrs,
@@ -47,6 +48,8 @@ export interface CriticChangeRailItem {
 }
 
 interface DocumentReviewRailProps {
+  /** Floats at the top of the rail without taking room from the cards. */
+  header?: ReactNode;
   commentGroups: CommentGroupAnchor[];
   comments: Map<string, CriticComment>;
   suggestions: CriticChangeRailItem[];
@@ -182,6 +185,55 @@ function SuggestionCommentContent({
   );
 }
 
+/**
+ * A thread that is not selected shows only its first comment, cut to a few
+ * lines, and a reply count. Full threads can be hundreds of pixels tall, and
+ * the rail stacks cards so they never overlap, so full-height cards pushed
+ * every later card far below the text it belongs to. Selecting the thread
+ * shows it in full, aligned with its text.
+ */
+function CollapsedThreadPreview({
+  comments,
+  rootCommentId,
+  selectedCommentId,
+  hoveredCommentId,
+  onDeleteComment,
+  onUpdateComment,
+}: {
+  comments: CriticComment[];
+  rootCommentId: string;
+  selectedCommentId: string | null;
+  hoveredCommentId: string | null;
+  onDeleteComment: (commentId: string) => void;
+  onUpdateComment: (commentId: string, nextContent: string) => void;
+}) {
+  const root =
+    comments.find((comment) => comment.id === rootCommentId) ?? comments[0];
+  if (!root) return null;
+  const replies = comments.length - 1;
+
+  return (
+    <div data-testid="comment-thread-preview" className="pointer-events-none">
+      <div className="max-h-[8.25rem] overflow-hidden [mask-image:linear-gradient(to_bottom,black_70%,transparent)]">
+        <CommentEditorList
+          comments={[root]}
+          variant="rail"
+          interactive={false}
+          selectedCommentId={selectedCommentId}
+          hoveredCommentId={hoveredCommentId}
+          onDeleteComment={onDeleteComment}
+          onUpdateComment={onUpdateComment}
+        />
+      </div>
+      {replies > 0 ? (
+        <div className="mt-0.5 pl-8 text-[11px] font-medium text-stone-500 dark:text-slate-400">
+          {replies === 1 ? "1 reply" : `${replies} replies`}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function DocumentReviewRail({
   commentGroups,
   comments,
@@ -214,10 +266,16 @@ export function DocumentReviewRail({
   onApplyDraftSuggestion,
   onCancelDraftSuggestion,
   editor = null,
+  header = null,
 }: DocumentReviewRailProps) {
   const draftTextareaRef = useRef<HTMLTextAreaElement>(null);
   const itemRefs = useRef(new Map<string, HTMLDivElement>());
   const [itemHeights, setItemHeights] = useState<Record<string, number>>({});
+  const railContainerRef = useRef<HTMLDivElement>(null);
+  // Anchor positions are measured from the top of the editor's text, but the
+  // rail starts at the top of the document card, above the card's padding.
+  // This is that distance, so a card lines up with the line it belongs to.
+  const [railOffset, setRailOffset] = useState(0);
 
   const activeRootThreadId = useMemo(
     () => getRootThreadIdForCommentId(selectedCommentId, comments),
@@ -408,6 +466,31 @@ export function DocumentReviewRail({
     };
   }, [layouts]);
 
+  // `layouts` is a re-measure trigger: the gap between the editor and the rail
+  // can change whenever the document re-renders.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure trigger
+  useLayoutEffect(() => {
+    if (railLayout !== "anchored" || !editor) return;
+    const measure = () => {
+      const container = railContainerRef.current;
+      let editorElement: HTMLElement | null = null;
+      try {
+        editorElement = editor.view.dom as HTMLElement;
+      } catch {
+        editorElement = null;
+      }
+      if (!container || !editorElement) return;
+      const offset = Math.round(
+        editorElement.getBoundingClientRect().top -
+          container.getBoundingClientRect().top,
+      );
+      setRailOffset((current) => (current === offset ? current : offset));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [editor, railLayout, layouts]);
+
   useEffect(() => {
     if (draftSuggestion && draftTextareaRef.current) {
       draftTextareaRef.current.focus();
@@ -417,16 +500,25 @@ export function DocumentReviewRail({
   const railHeight =
     railLayout === "flow"
       ? undefined
-      : Math.max(contentHeight, layouts.at(-1)?.railBottom ?? 0) + 24;
+      : Math.max(
+          contentHeight,
+          (layouts.at(-1)?.railBottom ?? 0) + railOffset,
+        ) + 24;
 
   const hasDraftOnly = layouts.length === 0 && !draftSuggestion;
   if (hasDraftOnly) {
-    return <aside className={cn("min-w-0", className)} aria-hidden="true" />;
+    return (
+      <aside className={cn("min-w-0", className)} aria-hidden={!header}>
+        {header}
+      </aside>
+    );
   }
 
   return (
     <aside className={cn("min-w-0", className)} data-testid={testId}>
+      {header}
       <div
+        ref={railContainerRef}
         className={cn(railLayout === "flow" ? "grid gap-3" : "relative")}
         style={railHeight ? { minHeight: railHeight } : undefined}
       >
@@ -456,7 +548,10 @@ export function DocumentReviewRail({
                   isSelected && "-translate-x-2",
                   isExpanded ? "cursor-default" : "cursor-pointer",
                 )}
-                style={railLayoutItemStyle(railLayout, layout.railTop)}
+                style={railLayoutItemStyle(
+                  railLayout,
+                  layout.railTop + railOffset,
+                )}
                 onMouseEnter={() => {
                   if (primaryCommentId) {
                     onHoverComment(primaryCommentId);
@@ -468,10 +563,20 @@ export function DocumentReviewRail({
                   onFocusComment(primaryCommentId);
                 }}
               >
+                {isExpanded ? null : (
+                  <CollapsedThreadPreview
+                    comments={layout.thread.visibleComments}
+                    rootCommentId={layout.thread.rootCommentId}
+                    selectedCommentId={selectedCommentId}
+                    hoveredCommentId={hoveredCommentId}
+                    onDeleteComment={onDeleteComment}
+                    onUpdateComment={onUpdateComment}
+                  />
+                )}
                 <CommentEditorList
                   comments={layout.thread.visibleComments}
                   variant="rail"
-                  className={cn(!isExpanded && "pointer-events-none")}
+                  className={cn(!isExpanded && "hidden")}
                   interactive={isExpanded}
                   selectedCommentId={selectedCommentId}
                   hoveredCommentId={hoveredCommentId}
@@ -500,7 +605,10 @@ export function DocumentReviewRail({
                   railLayoutItemClass(railLayout),
                   "-translate-x-2 border-[#DFDFDC] dark:border-slate-600 bg-white dark:bg-card px-4 py-3 shadow-[0_20px_48px_rgba(57,47,38,0.14)] dark:shadow-[0_20px_48px_rgba(0,0,0,0.4)]",
                 )}
-                style={railLayoutItemStyle(railLayout, layout.railTop)}
+                style={railLayoutItemStyle(
+                  railLayout,
+                  layout.railTop + railOffset,
+                )}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -658,7 +766,10 @@ export function DocumentReviewRail({
                   : "",
                 isHovered && !isSelected && "cursor-pointer",
               )}
-              style={railLayoutItemStyle(railLayout, layout.railTop)}
+              style={railLayoutItemStyle(
+                railLayout,
+                layout.railTop + railOffset,
+              )}
               onMouseEnter={() => onHoverSuggestion(suggestion.changeId)}
               onMouseLeave={() => onHoverSuggestion(null)}
               onPointerDown={() => onSelectSuggestion(suggestion.changeId)}

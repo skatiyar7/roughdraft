@@ -175,6 +175,63 @@
     background-color: rgb(124 58 237 / 0.38);
   }
 
+  /* Collapsible sections: a chevron in the left margin of each heading,
+     shown on hover and kept visible while the section is folded. */
+  .tiptap .rd-fold-heading {
+    position: relative;
+    scroll-margin-top: 5rem;
+  }
+
+  .tiptap .rd-fold-toggle {
+    position: absolute;
+    left: -1.35em;
+    top: 50%;
+    width: 1em;
+    height: 1em;
+    margin-top: -0.5em;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease, transform 120ms ease;
+    color: rgb(120 113 108);
+    font-size: 0.6em;
+    line-height: 1;
+  }
+
+  .tiptap .rd-fold-toggle::before {
+    content: "";
+    display: block;
+    width: 0.55em;
+    height: 0.55em;
+    margin: 0.15em auto 0;
+    border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+    transform: rotate(45deg);
+  }
+
+  .tiptap .rd-fold-heading:hover .rd-fold-toggle,
+  .tiptap .rd-fold-toggle:focus-visible,
+  .tiptap .rd-fold-collapsed .rd-fold-toggle {
+    opacity: 1;
+  }
+
+  .tiptap .rd-fold-collapsed .rd-fold-toggle {
+    transform: rotate(-90deg);
+  }
+
+  .tiptap .rd-fold-collapsed::after {
+    content: " \2026";
+    color: rgb(168 162 158);
+    font-weight: 400;
+  }
+
+  .tiptap .rd-folded {
+    display: none !important;
+  }
+
   .tiptap mark.rd-emphasis-underline {
     background-color: transparent;
     text-decoration-line: underline;
