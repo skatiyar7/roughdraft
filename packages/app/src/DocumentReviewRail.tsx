@@ -545,7 +545,8 @@ export function DocumentReviewRail({
                   isSelected
                     ? "border-[#DFDFDC] dark:border-slate-600 bg-white dark:bg-card shadow-[0_20px_48px_rgba(57,47,38,0.14)] dark:shadow-[0_20px_48px_rgba(0,0,0,0.4)]"
                     : "",
-                  isSelected && "-translate-x-2",
+                  // Above the outline (z-30), which may be pinned open.
+                  isSelected && "-translate-x-2 z-40",
                   isExpanded ? "cursor-default" : "cursor-pointer",
                 )}
                 style={railLayoutItemStyle(

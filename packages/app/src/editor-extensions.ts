@@ -19,6 +19,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import { HeadingFolds } from "./heading-folds";
 import { rawMarkdownBlockAttribute } from "./markdown";
+import { TableRowKeys } from "./table-rows";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
@@ -895,6 +896,7 @@ export function createEditorExtensions(placeholder: string) {
     CommentHighlight,
     CriticChangeHighlight,
     HeadingFolds,
+    TableRowKeys,
     MarkdownImage.configure({
       allowBase64: true,
       inline: false,

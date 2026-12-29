@@ -4,6 +4,8 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   ListTree,
+  Pin,
+  PinOff,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -20,6 +22,25 @@ interface DocumentOutlineProps {
 }
 
 const ACTIVE_LINE = 96;
+const PINNED_KEY = "roughdraft:outline-pinned";
+
+// Storage can be unavailable (private windows, tests); pinning then lasts
+// only as long as the page.
+function readPinned() {
+  try {
+    return window.localStorage.getItem(PINNED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writePinned(pinned: boolean) {
+  try {
+    window.localStorage.setItem(PINNED_KEY, pinned ? "1" : "0");
+  } catch {
+    // Not remembered.
+  }
+}
 
 function readHeadings(editor: Editor | null): DocumentHeading[] {
   if (!editor || editor.isDestroyed) return [];
@@ -46,8 +67,10 @@ export function DocumentOutline({ editor }: DocumentOutlineProps) {
   );
   const [foldedCount, setFoldedCount] = useState(0);
   const [activePos, setActivePos] = useState<number | null>(null);
-  const [open, setOpen] = useState(false);
+  const [pinned, setPinned] = useState(readPinned);
+  const [open, setOpen] = useState(pinned);
   const rootRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (!editor) return;
@@ -106,8 +129,24 @@ export function DocumentOutline({ editor }: DocumentOutlineProps) {
     };
   }, [editor, headings]);
 
+  // Keep the current section visible in the list, without scrolling the page.
   useEffect(() => {
-    if (!open) return;
+    const nav = navRef.current;
+    if (!open || !nav || activePos == null) return;
+    const item = nav.querySelector<HTMLElement>(
+      `[data-outline-pos="${activePos}"]`,
+    );
+    if (!item) return;
+    const top = item.offsetTop - nav.offsetTop;
+    if (top < nav.scrollTop) {
+      nav.scrollTop = top;
+    } else if (top + item.offsetHeight > nav.scrollTop + nav.clientHeight) {
+      nav.scrollTop = top + item.offsetHeight - nav.clientHeight;
+    }
+  }, [open, activePos]);
+
+  useEffect(() => {
+    if (!open || pinned) return;
     const handlePointer = (event: PointerEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -120,7 +159,15 @@ export function DocumentOutline({ editor }: DocumentOutlineProps) {
       document.removeEventListener("pointerdown", handlePointer, true);
       document.removeEventListener("keydown", handleKey);
     };
-  }, [open]);
+  }, [open, pinned]);
+
+  const togglePinned = useCallback(() => {
+    setPinned((current) => {
+      writePinned(!current);
+      return !current;
+    });
+    setOpen(true);
+  }, []);
 
   const jumpTo = useCallback(
     (pos: number) => {
@@ -133,9 +180,9 @@ export function DocumentOutline({ editor }: DocumentOutlineProps) {
         });
       });
       setActivePos(pos);
-      setOpen(false);
+      if (!pinned) setOpen(false);
     },
-    [editor],
+    [editor, pinned],
   );
 
   const foldAll = useCallback(
@@ -160,9 +207,12 @@ export function DocumentOutline({ editor }: DocumentOutlineProps) {
       >
         <button
           type="button"
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => {
+            if (pinned) return;
+            setOpen((value) => !value);
+          }}
           aria-expanded={open}
-          title="Outline"
+          title={pinned ? "Outline (pinned)" : "Outline"}
           className={cn(
             "ml-auto flex h-7 max-w-full items-center gap-1.5 rounded-full border border-stone-200/80 bg-card/85 px-2.5 text-xs text-stone-600 shadow-sm backdrop-blur transition hover:text-stone-900 dark:border-slate-700 dark:text-slate-300 dark:hover:text-slate-100",
             open && "text-stone-900 dark:text-slate-100",
@@ -188,6 +238,24 @@ export function DocumentOutline({ editor }: DocumentOutlineProps) {
               <div className="flex items-center gap-0.5">
                 <button
                   type="button"
+                  onClick={togglePinned}
+                  aria-pressed={pinned}
+                  aria-label={pinned ? "Unpin outline" : "Pin outline"}
+                  title={pinned ? "Unpin" : "Pin open"}
+                  className={cn(
+                    "flex size-6 items-center justify-center rounded-md text-stone-500 transition hover:bg-stone-100 hover:text-stone-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100",
+                    pinned &&
+                      "bg-stone-100 text-stone-900 dark:bg-slate-700 dark:text-white",
+                  )}
+                >
+                  {pinned ? (
+                    <PinOff className="size-3.5" />
+                  ) : (
+                    <Pin className="size-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => foldAll(true)}
                   title="Collapse all sections"
                   className="flex size-6 items-center justify-center rounded-md text-stone-500 transition hover:bg-stone-100 hover:text-stone-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
@@ -205,10 +273,18 @@ export function DocumentOutline({ editor }: DocumentOutlineProps) {
                 </button>
               </div>
             </div>
-            <nav className="max-h-[min(60vh,32rem)] overflow-y-auto py-1">
+            <nav
+              ref={navRef}
+              className={cn(
+                "overflow-y-auto py-1",
+                // Pinned, it stays shorter so more of the comments show.
+                pinned ? "max-h-[40vh]" : "max-h-[min(60vh,32rem)]",
+              )}
+            >
               {headings.map((heading) => (
                 <button
                   key={heading.pos}
+                  data-outline-pos={heading.pos}
                   type="button"
                   onClick={() => jumpTo(heading.pos)}
                   className={cn(

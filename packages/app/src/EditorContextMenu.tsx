@@ -1,11 +1,9 @@
 import type { Editor } from "@tiptap/react";
 import { useEditorState } from "@tiptap/react";
-import type { ReactNode } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bold,
-  Code2,
   Check,
+  Code2,
   ExternalLink,
   Highlighter,
   Italic,
@@ -18,20 +16,31 @@ import {
   Underline,
   X,
 } from "lucide-react";
+import type { ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import {
   getAddCommentShortcutLabel,
   getEmphasisShortcutLabel,
   matchEmphasisShortcut,
   matchesAddCommentShortcut,
 } from "./comment-shortcuts";
-import type { EmphasisStyle } from "./editor-extensions";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "./components/ui/tooltip";
+import type { EmphasisStyle } from "./editor-extensions";
 import { toHtml } from "./markdown";
 import type { StorageBackend } from "./storage";
+import { TableRowMenu } from "./TableRowMenu";
+import { getRowRefAt, type TableRowRef } from "./table-rows";
 
 interface EditorContextMenuProps {
   editor: Editor | null;
@@ -43,6 +52,8 @@ interface EditorContextMenuProps {
   onSuggestInsertion?: () => void;
   /** Allow the reader's own highlight and underline marks (off in viewing mode). */
   emphasisEnabled?: boolean;
+  /** Offer table row actions, and say when they skip suggestion tracking. */
+  tableRowsSuggesting?: boolean;
   children: ReactNode;
 }
 
@@ -223,6 +234,7 @@ export function EditorContextMenu({
   onSuggestReplacement,
   onSuggestInsertion,
   emphasisEnabled = false,
+  tableRowsSuggesting = false,
   children,
 }: EditorContextMenuProps) {
   const [position, setPosition] = useState<MenuPosition | null>(null);
@@ -284,8 +296,7 @@ export function EditorContextMenu({
       isUnderlineActive:
         currentEditor?.isActive("emphasisMark", { style: "underline" }) ??
         false,
-      canEmphasize:
-        currentEditor?.can().toggleEmphasis("highlight") ?? false,
+      canEmphasize: currentEditor?.can().toggleEmphasis("highlight") ?? false,
       activeCriticChangeId:
         (currentEditor?.getAttributes("criticChange").changeId as
           | string
@@ -322,6 +333,18 @@ export function EditorContextMenu({
     canToggleOrderedList: false,
     canToggleBlockquote: false,
   };
+
+  const [contextRow, setContextRow] = useState<TableRowRef | null>(null);
+
+  // Keep the right-click menu inside the window; near the bottom edge it
+  // opens upwards as far as it needs to.
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!position || !menu) return;
+    const { offsetWidth, offsetHeight } = menu;
+    menu.style.left = `${Math.max(8, Math.min(position.x, window.innerWidth - offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(position.y, window.innerHeight - offsetHeight - 8))}px`;
+  }, [position]);
 
   const close = useCallback(() => {
     setPosition(null);
@@ -743,6 +766,19 @@ export function EditorContextMenu({
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
+        const tableRow = (event.target as HTMLElement).closest?.("tr");
+        let rowRef: TableRowRef | null = null;
+        if (editor?.isEditable && tableRow) {
+          try {
+            rowRef = getRowRefAt(
+              editor.state.doc,
+              editor.view.posAtDOM(tableRow, 0),
+            );
+          } catch {
+            rowRef = null;
+          }
+        }
+        setContextRow(rowRef);
         setPosition({ x: event.clientX, y: event.clientY });
       }}
     >
@@ -1002,170 +1038,185 @@ export function EditorContextMenu({
           </button>
         </div>
       ) : null}
-      {position ? (
-        <div
-          ref={menuRef}
-          data-testid="editor-context-menu"
-          className="fixed z-[200] min-w-44 rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-800/95 p-1.5 shadow-[0_18px_48px_rgba(15,23,42,0.16)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.4)] backdrop-blur-xl"
-          style={{ left: position.x, top: position.y }}
-        >
-          <button
-            type="button"
-            data-testid="editor-context-menu-action-add-comment"
-            className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!editor || editor.state.selection.empty}
-            onClick={() => {
-              onAddComment?.();
-              close();
-            }}
-          >
-            <span>Add comment</span>
-            <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-              {shortcutLabel}
-            </span>
-          </button>
-          {emphasisEnabled ? (
-            <>
+      {position
+        ? createPortal(
+            // At the page root: an animated ancestor would otherwise offset
+            // this fixed menu from the pointer.
+            <div
+              ref={menuRef}
+              data-testid="editor-context-menu"
+              className="fixed z-[200] max-h-[calc(100vh-1rem)] min-w-44 overflow-y-auto rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-800/95 p-1.5 shadow-[0_18px_48px_rgba(15,23,42,0.16)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.4)] backdrop-blur-xl"
+              style={{ left: position.x, top: position.y }}
+            >
               <button
                 type="button"
-                data-testid="editor-context-menu-action-highlight"
+                data-testid="editor-context-menu-action-add-comment"
                 className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={!selectionMenuState.canEmphasize}
+                disabled={!editor || editor.state.selection.empty}
                 onClick={() => {
-                  toggleEmphasis("highlight");
+                  onAddComment?.();
                   close();
                 }}
               >
-                <span>
-                  {selectionMenuState.isHighlightActive
-                    ? "Remove highlight"
-                    : "Highlight"}
-                </span>
+                <span>Add comment</span>
                 <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                  {highlightShortcutLabel}
+                  {shortcutLabel}
                 </span>
               </button>
+              {emphasisEnabled ? (
+                <>
+                  <button
+                    type="button"
+                    data-testid="editor-context-menu-action-highlight"
+                    className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={!selectionMenuState.canEmphasize}
+                    onClick={() => {
+                      toggleEmphasis("highlight");
+                      close();
+                    }}
+                  >
+                    <span>
+                      {selectionMenuState.isHighlightActive
+                        ? "Remove highlight"
+                        : "Highlight"}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                      {highlightShortcutLabel}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="editor-context-menu-action-underline"
+                    className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={!selectionMenuState.canEmphasize}
+                    onClick={() => {
+                      toggleEmphasis("underline");
+                      close();
+                    }}
+                  >
+                    <span>
+                      {selectionMenuState.isUnderlineActive
+                        ? "Remove underline"
+                        : "Underline"}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                      {underlineShortcutLabel}
+                    </span>
+                  </button>
+                </>
+              ) : null}
               <button
                 type="button"
-                data-testid="editor-context-menu-action-underline"
-                className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={!selectionMenuState.canEmphasize}
+                data-testid="editor-context-menu-action-suggest-insertion"
+                className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!editor || !onSuggestInsertion}
                 onClick={() => {
-                  toggleEmphasis("underline");
+                  onSuggestInsertion?.();
                   close();
                 }}
               >
-                <span>
-                  {selectionMenuState.isUnderlineActive
-                    ? "Remove underline"
-                    : "Underline"}
-                </span>
-                <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                  {underlineShortcutLabel}
-                </span>
-              </button>
-            </>
-          ) : null}
-          <button
-            type="button"
-            data-testid="editor-context-menu-action-suggest-insertion"
-            className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!editor || !onSuggestInsertion}
-            onClick={() => {
-              onSuggestInsertion?.();
-              close();
-            }}
-          >
-            Suggest insertion
-          </button>
-          <button
-            type="button"
-            data-testid="editor-context-menu-action-suggest-deletion"
-            className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!editor || editor.state.selection.empty}
-            onClick={() => {
-              onSuggestDeletion?.();
-              close();
-            }}
-          >
-            Suggest deletion
-          </button>
-          <button
-            type="button"
-            data-testid="editor-context-menu-action-suggest-replacement"
-            className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!editor || editor.state.selection.empty}
-            onClick={() => {
-              onSuggestReplacement?.();
-              close();
-            }}
-          >
-            Suggest replacement
-          </button>
-          {selectionMenuState.activeCriticChangeId ? (
-            <>
-              <div
-                className="my-1 h-px bg-slate-100 dark:bg-slate-700"
-                aria-hidden="true"
-              />
-              <button
-                type="button"
-                data-testid="editor-context-menu-action-accept-suggestion"
-                className="block w-full rounded-xl px-3 py-2 text-left text-sm text-emerald-700 transition hover:bg-emerald-50"
-                onClick={() => {
-                  if (selectionMenuState.activeCriticChangeId) {
-                    editor
-                      ?.chain()
-                      .focus()
-                      .acceptCriticChange(
-                        selectionMenuState.activeCriticChangeId,
-                      )
-                      .run();
-                  }
-                  close();
-                }}
-              >
-                Accept suggestion
+                Suggest insertion
               </button>
               <button
                 type="button"
-                data-testid="editor-context-menu-action-reject-suggestion"
-                className="block w-full rounded-xl px-3 py-2 text-left text-sm text-rose-700 transition hover:bg-rose-50"
+                data-testid="editor-context-menu-action-suggest-deletion"
+                className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!editor || editor.state.selection.empty}
                 onClick={() => {
-                  if (selectionMenuState.activeCriticChangeId) {
-                    editor
-                      ?.chain()
-                      .focus()
-                      .rejectCriticChange(
-                        selectionMenuState.activeCriticChangeId,
-                      )
-                      .run();
-                  }
+                  onSuggestDeletion?.();
                   close();
                 }}
               >
-                Reject suggestion
+                Suggest deletion
               </button>
-            </>
-          ) : null}
-          <button
-            type="button"
-            data-testid="editor-context-menu-action-paste"
-            className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700"
-            onClick={() => void handlePasteText()}
-          >
-            Paste
-          </button>
-          <button
-            type="button"
-            data-testid="editor-context-menu-action-paste-markdown"
-            className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700"
-            onClick={() => void handlePasteMarkdown()}
-          >
-            Paste Markdown
-          </button>
-        </div>
-      ) : null}
+              <button
+                type="button"
+                data-testid="editor-context-menu-action-suggest-replacement"
+                className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!editor || editor.state.selection.empty}
+                onClick={() => {
+                  onSuggestReplacement?.();
+                  close();
+                }}
+              >
+                Suggest replacement
+              </button>
+              {selectionMenuState.activeCriticChangeId ? (
+                <>
+                  <div
+                    className="my-1 h-px bg-slate-100 dark:bg-slate-700"
+                    aria-hidden="true"
+                  />
+                  <button
+                    type="button"
+                    data-testid="editor-context-menu-action-accept-suggestion"
+                    className="block w-full rounded-xl px-3 py-2 text-left text-sm text-emerald-700 transition hover:bg-emerald-50"
+                    onClick={() => {
+                      if (selectionMenuState.activeCriticChangeId) {
+                        editor
+                          ?.chain()
+                          .focus()
+                          .acceptCriticChange(
+                            selectionMenuState.activeCriticChangeId,
+                          )
+                          .run();
+                      }
+                      close();
+                    }}
+                  >
+                    Accept suggestion
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="editor-context-menu-action-reject-suggestion"
+                    className="block w-full rounded-xl px-3 py-2 text-left text-sm text-rose-700 transition hover:bg-rose-50"
+                    onClick={() => {
+                      if (selectionMenuState.activeCriticChangeId) {
+                        editor
+                          ?.chain()
+                          .focus()
+                          .rejectCriticChange(
+                            selectionMenuState.activeCriticChangeId,
+                          )
+                          .run();
+                      }
+                      close();
+                    }}
+                  >
+                    Reject suggestion
+                  </button>
+                </>
+              ) : null}
+              {contextRow && editor ? (
+                <div className="my-1 border-y border-slate-100 py-1 dark:border-slate-700">
+                  <TableRowMenu
+                    editor={editor}
+                    row={contextRow}
+                    suggesting={tableRowsSuggesting}
+                    onDone={close}
+                  />
+                </div>
+              ) : null}
+              <button
+                type="button"
+                data-testid="editor-context-menu-action-paste"
+                className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700"
+                onClick={() => void handlePasteText()}
+              >
+                Paste
+              </button>
+              <button
+                type="button"
+                data-testid="editor-context-menu-action-paste-markdown"
+                className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700"
+                onClick={() => void handlePasteMarkdown()}
+              >
+                Paste Markdown
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
