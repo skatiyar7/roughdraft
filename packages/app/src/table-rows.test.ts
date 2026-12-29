@@ -6,6 +6,12 @@ import {
 } from "./critic-markup";
 import { createEditorExtensions } from "./editor-extensions";
 import {
+  countColumnNotes,
+  deleteColumn,
+  insertColumn,
+  moveColumn,
+} from "./table-columns";
+import {
   countRowNotes,
   deleteRow,
   getRowRefAt,
@@ -121,5 +127,56 @@ describe("table rows", () => {
     );
     expect(firstColumn(save())[1]).toBe("");
     expect(firstColumn(save())).toHaveLength(4);
+  });
+});
+
+/** Each table line of the saved file as its cell texts, divider left out. */
+function cells(saved: string) {
+  return saved
+    .split("\n")
+    .filter((line) => line.startsWith("|") && !line.startsWith("| ---"))
+    .map((line) =>
+      line
+        .split("|")
+        .slice(1, -1)
+        .map((cell) => cell.trim().replace(/\{.*\}/, "")),
+    );
+}
+
+describe("table columns", () => {
+  it("moves a column, header and comments included", () => {
+    const { current, save } = open();
+    const { tablePos } = rowOf(current, "one");
+    moveColumn(current.state, current.view.dispatch, { tablePos, index: 0 }, 1);
+    const saved = save();
+    expect(cells(saved)[0]).toEqual(["Score", "Name"]);
+    expect(cells(saved)[1]).toEqual(["1", "one"]);
+    expect(saved).toContain("{==two==}{>>check this<<}");
+  });
+
+  it("inserts a column with a header cell, and deletes it again", () => {
+    const { current, save } = open();
+    const { tablePos } = rowOf(current, "one");
+    insertColumn(current.state, current.view.dispatch, tablePos, 1);
+    expect(cells(save())[0]).toEqual(["Name", "", "Score"]);
+    const table = current.state.doc.nodeAt(tablePos);
+    expect(table?.child(0).child(1).type.name).toBe("tableHeader");
+    expect(table?.child(1).child(1).type.name).toBe("tableCell");
+    deleteColumn(current.state, current.view.dispatch, { tablePos, index: 1 });
+    expect(cells(save())[0]).toEqual(["Name", "Score"]);
+  });
+
+  it("never deletes the last column, and counts a column's comments", () => {
+    const { current, save } = open();
+    const { tablePos } = rowOf(current, "one");
+    const doc = () => current.state.doc;
+    expect(countColumnNotes(doc(), { tablePos, index: 0 })).toBe(1);
+    expect(countColumnNotes(doc(), { tablePos, index: 1 })).toBe(0);
+    const { view } = current;
+    deleteColumn(current.state, view.dispatch, { tablePos, index: 1 });
+    expect(
+      deleteColumn(current.state, view.dispatch, { tablePos, index: 0 }),
+    ).toBe(false);
+    expect(cells(save())).toHaveLength(4);
   });
 });

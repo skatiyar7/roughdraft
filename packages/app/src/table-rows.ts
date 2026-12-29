@@ -36,7 +36,7 @@ export function getRowRefAt(
   return null;
 }
 
-function getTable(doc: ProseMirrorNode, tablePos: number) {
+export function getTable(doc: ProseMirrorNode, tablePos: number) {
   const table = doc.nodeAt(tablePos);
   return table?.type.name === "table" ? table : null;
 }
@@ -146,21 +146,25 @@ export function insertRow(
   return true;
 }
 
+/** Adds the ids of the comments and suggestions inside `node`. */
+export function collectNoteIds(node: ProseMirrorNode, ids: Set<string>) {
+  node.descendants((child) => {
+    for (const mark of child.marks) {
+      if (mark.type.name === "commentRef") {
+        for (const id of mark.attrs.commentIds ?? []) ids.add(String(id));
+      }
+      if (mark.type.name === "criticChange" && mark.attrs.changeId) {
+        ids.add(String(mark.attrs.changeId));
+      }
+    }
+  });
+}
+
 /** Comments and suggestions that would go if the row were deleted. */
 export function countRowNotes(doc: ProseMirrorNode, row: TableRowRef) {
   const ids = new Set<string>();
-  getTable(doc, row.tablePos)
-    ?.maybeChild(row.index)
-    ?.descendants((node) => {
-      for (const mark of node.marks) {
-        if (mark.type.name === "commentRef") {
-          for (const id of mark.attrs.commentIds ?? []) ids.add(String(id));
-        }
-        if (mark.type.name === "criticChange" && mark.attrs.changeId) {
-          ids.add(String(mark.attrs.changeId));
-        }
-      }
-    });
+  const node = getTable(doc, row.tablePos)?.maybeChild(row.index);
+  if (node) collectNoteIds(node, ids);
   return ids.size;
 }
 

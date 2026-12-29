@@ -34,7 +34,7 @@ import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { toHtml } from "./markdown";
 import type { Page, StorageBackend } from "./storage";
-import { TableRowHandle } from "./TableRowHandle";
+import { TableHandles } from "./TableHandles";
 import { useCommentAnchorLayout } from "./useCommentAnchorLayout";
 import { useReviewLayoutShiftAnimation } from "./useReviewLayoutShiftAnimation";
 
@@ -2029,7 +2029,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
               >
                 <div data-testid="rich-text-editor" className="relative">
                   <EditorContent editor={editor} />
-                  <TableRowHandle
+                  <TableHandles
                     editor={editor}
                     enabled={interactionMode !== "viewing"}
                     suggesting={interactionMode === "suggesting"}

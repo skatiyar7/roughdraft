@@ -148,24 +148,26 @@ agents can read them:
   `DocumentReviewRail.tsx`, and the fold styles in `style.css`. Tests in
   `heading-folds.test.ts`.
 
-## Table rows
+## Table rows and columns
 
-In Suggesting or Editing mode, point at a table row to get a grip at its left
-edge.
+In Suggesting or Editing mode, point at a table to get two grips: one at the
+left edge of the row and one above the column.
 
-- **Drag the grip** to move the row; a blue line shows where it will land.
-- **Click the grip**, or right-click the row, for Move up, Move down, Insert
-  above or below, and Delete. Option-Up and Option-Down move the row the
-  cursor is in.
-- **A row with comments or suggested edits** asks for a second click before it
-  is deleted. Moving a row takes its comments along.
-- **Not tracked as suggestions.** CriticMarkup cannot express a row move, so
-  these change the table directly, in Suggesting mode too. Cmd-Z undoes them.
-- **The header row** stays in place: a Markdown table needs one. Columns
-  cannot yet be moved or deleted.
-- **Built in** `packages/app/src/table-rows.ts` (the operations and keys),
-  `TableRowHandle.tsx`, `TableRowMenu.tsx`, and `EditorContextMenu.tsx`.
-  Tests in `table-rows.test.ts`.
+- **Drag a grip** to move the row or column; a blue line shows where it will
+  land.
+- **Click a grip**, or right-click a cell, to move, insert or delete. Option-Up
+  and Option-Down move the row the cursor is in. Columns have no shortcut,
+  because Option-Left and Option-Right move by word.
+- **A row or column with comments or suggested edits** asks for a second click
+  before it is deleted. Moving it takes its comments along.
+- **Not tracked as suggestions.** CriticMarkup cannot express a row or column
+  move, so these change the table directly, in Suggesting mode too. Cmd-Z
+  undoes them.
+- **The header row** stays in place, and the last column cannot be deleted: a
+  Markdown table needs both.
+- **Built in** `packages/app/src/table-rows.ts` (row operations and keys),
+  `table-columns.ts`, `TableHandles.tsx`, `TableRowMenu.tsx`, and
+  `EditorContextMenu.tsx`. Tests in `table-rows.test.ts`.
 - **Right-click menu placement** was also fixed: it opened about 70 px below
   the pointer, because an animated parent offset it. It now renders at the
   page root and stays inside the window.
@@ -326,7 +328,7 @@ ad-hoc code signature, and registers the app with Launch Services.
   was not clicked; the page hook it calls was.
 - Files always open as tabs of the front window; use Window, Move Tab to New
   Window for a separate window.
-- Table rows and outline pinning were checked in a browser: drag, click menu,
+- Table rows, columns and outline pinning were checked in a browser: drag, click menu,
   delete with a comment, undo, Option-Up, right-click and a pin surviving a
   reload. Dragging in a table tall enough to scroll, and the native app, were
   not exercised.

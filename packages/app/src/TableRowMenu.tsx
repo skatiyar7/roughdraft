@@ -1,7 +1,22 @@
 import type { Editor } from "@tiptap/react";
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { cn } from "./lib/utils";
+import {
+  countColumnNotes,
+  deleteColumn,
+  getColumnCount,
+  insertColumn,
+  moveColumn,
+  type TableColumnRef,
+} from "./table-columns";
 import {
   countRowNotes,
   deleteRow,
@@ -27,7 +42,6 @@ export function TableRowMenu({
   suggesting,
   onDone,
 }: TableRowMenuProps) {
-  const [confirming, setConfirming] = useState(false);
   const range = getBodyRowRange(editor.state.doc, row.tablePos);
   if (!range) return null;
   const body = isBodyRow(editor.state.doc, row);
@@ -83,29 +97,123 @@ export function TableRowMenu({
         Insert row below
       </Item>
       {body ? (
-        <Item
-          icon={<Trash2 className="size-3.5" />}
-          destructive
-          onClick={() => {
-            // A second click when the row holds review notes.
-            if (notes > 0 && !confirming) {
-              setConfirming(true);
-              return;
-            }
-            run(() => deleteRow(state, view.dispatch, row))();
-          }}
-        >
-          {confirming
-            ? `Delete with ${notes} comment${notes === 1 ? "" : "s"}/edit${notes === 1 ? "" : "s"}?`
-            : "Delete row"}
-        </Item>
+        <DeleteItem
+          label="Delete row"
+          notes={notes}
+          onDelete={run(() => deleteRow(state, view.dispatch, row))}
+        />
       ) : null}
-      {suggesting ? (
-        <div className="px-3 pt-1 pb-0.5 text-[12px] leading-4 text-stone-500 dark:text-slate-400">
-          Row changes apply directly, not as suggestions. Undo: ⌘Z
-        </div>
-      ) : null}
+      {suggesting ? <DirectNote /> : null}
     </div>
+  );
+}
+
+interface TableColumnMenuProps {
+  editor: Editor;
+  column: TableColumnRef;
+  suggesting: boolean;
+  onDone: () => void;
+}
+
+/** The column actions, shared by the column handle and the right-click menu. */
+export function TableColumnMenu({
+  editor,
+  column,
+  suggesting,
+  onDone,
+}: TableColumnMenuProps) {
+  const count = getColumnCount(editor.state.doc, column.tablePos);
+  if (!count) return null;
+  const { state, view } = editor;
+  const run = (action: () => void) => () => {
+    action();
+    editor.commands.focus(undefined, { scrollIntoView: false });
+    onDone();
+  };
+
+  return (
+    <div data-testid="table-column-menu">
+      <Item
+        icon={<ArrowLeft className="size-3.5" />}
+        disabled={column.index <= 0}
+        onClick={run(() =>
+          moveColumn(state, view.dispatch, column, column.index - 1),
+        )}
+      >
+        Move column left
+      </Item>
+      <Item
+        icon={<ArrowRight className="size-3.5" />}
+        disabled={column.index >= count - 1}
+        onClick={run(() =>
+          moveColumn(state, view.dispatch, column, column.index + 1),
+        )}
+      >
+        Move column right
+      </Item>
+      <Item
+        icon={<Plus className="size-3.5" />}
+        onClick={run(() =>
+          insertColumn(state, view.dispatch, column.tablePos, column.index),
+        )}
+      >
+        Insert column left
+      </Item>
+      <Item
+        icon={<Plus className="size-3.5" />}
+        onClick={run(() =>
+          insertColumn(state, view.dispatch, column.tablePos, column.index + 1),
+        )}
+      >
+        Insert column right
+      </Item>
+      {count > 1 ? (
+        <DeleteItem
+          label="Delete column"
+          notes={countColumnNotes(state.doc, column)}
+          onDelete={run(() => deleteColumn(state, view.dispatch, column))}
+        />
+      ) : null}
+      {suggesting ? <DirectNote /> : null}
+    </div>
+  );
+}
+
+function DirectNote() {
+  return (
+    <div className="px-3 pt-1 pb-0.5 text-[12px] leading-4 text-stone-500 dark:text-slate-400">
+      Table changes apply directly, not as suggestions. Undo: ⌘Z
+    </div>
+  );
+}
+
+/** Delete, with a second click when the cells hold review notes. */
+function DeleteItem({
+  label,
+  notes,
+  onDelete,
+}: {
+  label: string;
+  notes: number;
+  onDelete: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <Item
+      icon={<Trash2 className="size-3.5" />}
+      destructive
+      onClick={() => {
+        if (notes > 0 && !confirming) {
+          setConfirming(true);
+          return;
+        }
+        onDelete();
+      }}
+    >
+      {confirming
+        ? `Delete with ${notes} comment${notes === 1 ? "" : "s"}/edit${notes === 1 ? "" : "s"}?`
+        : label}
+    </Item>
   );
 }
 

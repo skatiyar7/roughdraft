@@ -39,7 +39,8 @@ import {
 import type { EmphasisStyle } from "./editor-extensions";
 import { toHtml } from "./markdown";
 import type { StorageBackend } from "./storage";
-import { TableRowMenu } from "./TableRowMenu";
+import { TableColumnMenu, TableRowMenu } from "./TableRowMenu";
+import type { TableColumnRef } from "./table-columns";
 import { getRowRefAt, type TableRowRef } from "./table-rows";
 
 interface EditorContextMenuProps {
@@ -335,6 +336,9 @@ export function EditorContextMenu({
   };
 
   const [contextRow, setContextRow] = useState<TableRowRef | null>(null);
+  const [contextColumn, setContextColumn] = useState<TableColumnRef | null>(
+    null,
+  );
 
   // Keep the right-click menu inside the window; near the bottom edge it
   // opens upwards as far as it needs to.
@@ -779,6 +783,14 @@ export function EditorContextMenu({
           }
         }
         setContextRow(rowRef);
+        const cell = (
+          event.target as HTMLElement
+        ).closest?.<HTMLTableCellElement>("td, th");
+        setContextColumn(
+          rowRef && cell
+            ? { tablePos: rowRef.tablePos, index: cell.cellIndex }
+            : null,
+        );
         setPosition({ x: event.clientX, y: event.clientY });
       }}
     >
@@ -1193,6 +1205,16 @@ export function EditorContextMenu({
                     editor={editor}
                     row={contextRow}
                     suggesting={tableRowsSuggesting}
+                    onDone={close}
+                  />
+                </div>
+              ) : null}
+              {contextColumn && editor ? (
+                <div className="my-1 border-b border-slate-100 pb-1 dark:border-slate-700">
+                  <TableColumnMenu
+                    editor={editor}
+                    column={contextColumn}
+                    suggesting={false}
                     onDone={close}
                   />
                 </div>
