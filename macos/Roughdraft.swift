@@ -161,6 +161,8 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, WKNavigationDe
     /// the tab both lead back to it.
     weak var opener: DocumentWindowController?
     var onClose: ((DocumentWindowController, Bool) -> Void)?
+    /// The set of open documents, or the selected one, may have changed.
+    var onTabsChanged: (() -> Void)?
     /// (target path, fragment, open in background, source tab)
     var onOpenLink: ((String, String?, Bool, DocumentWindowController) -> Void)?
     private let initialPath: String?
@@ -260,6 +262,11 @@ final class DocumentWindowController: NSObject, NSWindowDelegate, WKNavigationDe
         let path = filePath
         window.representedURL = path.map { URL(fileURLWithPath: $0) }
         window.tab.toolTip = path
+        onTabsChanged?()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        onTabsChanged?()
     }
 
     /// Pushes the current view options into the page and the window chrome.
@@ -422,17 +429,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var closedPaths: [String] = []
     private let worker = DispatchQueue(label: "roughdraft.cli")
     private var receivedFiles = false
+    private var isRestoringTabs = false
+    private static let openTabsKey = "openTabs"
+    private static let selectedTabKey = "selectedTab"
     private var lastFindQuery = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
         NSApp.activate(ignoringOtherApps: true)
+        if restoreTabs() { return }
         // If macOS launched us to open files, the open event arrives right after
         // launch; only show the home page when nothing else showed up.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self, !self.receivedFiles, self.controllers.isEmpty else { return }
             self.openHome()
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { saveTabs() }
+
+    // MARK: Tabs kept between launches
+
+    /// Open documents in tab-bar order, one window after another.
+    private func openTabPaths() -> [String] {
+        var seen = Set<ObjectIdentifier>()
+        var paths: [String] = []
+        for controller in controllers {
+            for window in controller.window.tabbedWindows ?? [controller.window] {
+                guard seen.insert(ObjectIdentifier(window)).inserted,
+                      let path = controllers.first(where: { $0.window === window })?.filePath else { continue }
+                paths.append(path)
+            }
+        }
+        return paths
+    }
+
+    private func saveTabs() {
+        // With nothing open the last saved set stays: closing the whole window
+        // quits the app, and the next launch should bring those tabs back.
+        guard !isRestoringTabs else { return }
+        let paths = openTabPaths()
+        guard !paths.isEmpty else { return }
+        UserDefaults.standard.set(paths, forKey: Self.openTabsKey)
+        if let selected = activeController()?.filePath {
+            UserDefaults.standard.set(selected, forKey: Self.selectedTabKey)
+        }
+    }
+
+    /// Reopens the documents that were open last time, in the same order.
+    /// Returns false when there is nothing to restore.
+    private func restoreTabs() -> Bool {
+        let paths = (UserDefaults.standard.stringArray(forKey: Self.openTabsKey) ?? [])
+            .filter { FileManager.default.fileExists(atPath: $0) }
+        guard !paths.isEmpty else { return false }
+        let selected = UserDefaults.standard.string(forKey: Self.selectedTabKey)
+        isRestoringTabs = true
+        worker.async {
+            let results = paths.map { ($0, CLI.documentURL(path: $0)) }
+            DispatchQueue.main.async {
+                var failure: AppError?
+                var previous: NSWindow?
+                for (path, result) in results {
+                    switch result {
+                    case .success(let url):
+                        if self.controller(forPath: path) != nil { continue }
+                        self.present(path: path, url: url, title: (path as NSString).lastPathComponent,
+                                     opener: nil, background: true, after: previous)
+                        previous = self.controllers.last?.window
+                    case .failure(let error): failure = error
+                    }
+                }
+                // A file opened from Finder at launch keeps the focus.
+                if !self.receivedFiles {
+                    selected.flatMap { self.controller(forPath: $0) }?.focus()
+                }
+                self.isRestoringTabs = false
+                if let failure, self.controllers.isEmpty { self.fail(failure) } else { self.saveTabs() }
+            }
+        }
+        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -502,7 +577,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func present(path: String?, url: URL, title: String,
-                         opener: DocumentWindowController?, background: Bool) {
+                         opener: DocumentWindowController?, background: Bool,
+                         after previous: NSWindow? = nil) {
         if let path, let existing = controller(forPath: path) {
             if !background { existing.focus() }
             return
@@ -514,9 +590,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         controller.onClose = { [weak self] closed, wasFront in self?.didClose(closed, wasFront: wasFront) }
         // A linked document goes right after its source tab; anything else joins the front window.
-        let host = opener?.window ?? activeController()?.window ?? controllers.last?.window
+        let host = previous ?? opener?.window ?? activeController()?.window ?? controllers.last?.window
         controllers.append(controller)
         controller.attach(to: host, select: !background)
+        controller.onTabsChanged = { [weak self] in self?.saveTabs() }
+        saveTabs()
         if !background { NSApp.activate(ignoringOtherApps: true) }
     }
 
@@ -527,6 +605,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             closedPaths.append(path)
             if closedPaths.count > 20 { closedPaths.removeFirst() }
         }
+        // Saved a moment later, so that closing a whole window (which quits)
+        // does not strip the set down tab by tab.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.saveTabs() }
         // Closing a tab that a link opened returns to the document it came from.
         if wasFront, let source = closed.opener, controllers.contains(where: { $0 === source }) {
             DispatchQueue.main.async { source.focus() }

@@ -170,6 +170,23 @@ edge.
   the pointer, because an animated parent offset it. It now renders at the
   page root and stays inside the window.
 
+## Where you left off
+
+- **Tabs.** The app saves the open documents, their order and the selected tab,
+  and reopens them at the next launch. Files that no longer exist are skipped.
+  Tabs from several windows come back in one window. Closing the whole window
+  keeps the set; closing tabs one at a time removes each, though the last one
+  stays and reopens.
+- **Reading position.** Each document returns to the place you were reading,
+  after a reload or a relaunch. A link to a heading goes to the heading instead,
+  and scrolling while the page loads takes over. It is stored as the top block
+  rather than a pixel offset, so it survives a change of width or font size.
+- **Not kept:** folded sections and the Back history.
+- **Built in** `macos/Roughdraft.swift` (`saveTabs`, `restoreTabs`) and
+  `packages/app/src/scroll-memory.ts`, tested in `scroll-memory.test.ts`. Tab
+  restore was checked with a copy of the app under another identifier (three
+  tabs, quit, relaunch); reading position in a browser across a reload.
+
 ## Comment card placement
 
 Two fixes in `packages/app/src/DocumentReviewRail.tsx` for cards that sat far

@@ -48,6 +48,7 @@ import {
   PageCard,
 } from "./PageCard";
 import { RobotsHighFiveToy } from "./RobotsHighFiveToy";
+import { rememberScroll } from "./scroll-memory";
 import type { CompleteReviewOptions, Page, StorageBackend } from "./storage";
 import { useReviewLayoutShiftAnimation } from "./useReviewLayoutShiftAnimation";
 
@@ -459,6 +460,17 @@ export function DocumentWorkspace({
   const [overallComment, setOverallComment] = useState("");
   const [documentChangedSinceOpen, setDocumentChangedSinceOpen] =
     useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const shownPageId = documentPage?.id ?? null;
+  const projectPath = backend?.info.projectPath ?? "";
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || !activeDocumentPath || !shownPageId) return;
+    // A link to a heading says where to go; otherwise return to last time.
+    return rememberScroll(container, `${projectPath}/${activeDocumentPath}`, {
+      restore: !window.location.hash,
+    });
+  }, [activeDocumentPath, shownPageId, projectPath]);
   const sawNoWatcherAfterNotifiedRef = useRef(false);
   const copiedFileActionTimeoutRef = useRef<number | null>(null);
   const saveControllerRef = useRef<DocumentSaveController | null>(null);
@@ -736,6 +748,7 @@ export function DocumentWorkspace({
 
   return (
     <div
+      ref={scrollRef}
       className={cn(
         "min-h-0 flex-1 overflow-y-auto px-8 pb-8 sm:px-12",
         conflictNotice ? "pt-40 sm:pt-28" : "pt-10",
